@@ -50,7 +50,7 @@ jobs:
           # The official Buildbot worker image is pre-provisioned with the build
           # toolchain. Do not mutate its pinned Debian environment with apt:
           # Bullseye security package indexes can point at expired package URLs.
-          for tool in bash git make gcc g++ python3 perl tar findutils diffutils \
+          for tool in bash git make gcc g++ python3 perl tar find diff \
                       clang flex bison msgfmt rsync swig unzip wget curl \
                       xsltproc file dtc ccache; do
             command -v "$tool" >/dev/null || {
