@@ -154,6 +154,10 @@ jobs:
           for package in packages:
               set_symbol("PACKAGE_" + package, "y")
 
+          # LuCI translation packages are controlled by the language option.
+          # zh_Hans generates the zh-cn translation package variants.
+          set_symbol("LUCI_LANG_zh_Hans", "y")
+
           # dnsmasq-full and wpad-mbedtls replace the default variants.
           set_symbol("PACKAGE_dnsmasq", "n")
           set_symbol("PACKAGE_wpad-basic-mbedtls", "n")
