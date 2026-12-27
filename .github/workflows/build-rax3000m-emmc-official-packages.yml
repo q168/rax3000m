@@ -159,7 +159,6 @@ jobs:
           set_symbol("PACKAGE_wpad-basic-mbedtls", "n")
 
           # ALL selects both ALL_KMODS and ALL_NONSHARED. Disable all three
- and ALL_NONSHARED. Disable all three
           # explicitly so Kconfig cannot re-enable the broad package builds.
           for symbol in ("ALL", "ALL_KMODS", "ALL_NONSHARED", "TARGET_ALL_PROFILES"):
               set_symbol(symbol, "n")
