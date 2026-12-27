@@ -94,7 +94,7 @@ jobs:
           SH
           chmod 755 ccache_cc.sh ccache_cxx.sh
 
-      - name: Load the exact official 25.12.7 feeds and config
+      - name: Update and install the exact official 25.12.7 feeds
         shell: bash
         run: |
           set -euo pipefail
@@ -110,6 +110,11 @@ jobs:
           CCXX: g++
           CCACHE: ccache
 
+      - name: Load the exact official 25.12.7 config
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE"
           curl -fsSL "$OFFICIAL_BASE/config.buildinfo" -o config.buildinfo
           echo "$OFFICIAL_CONFIG_SHA256  config.buildinfo" | sha256sum -c -
           cp config.buildinfo .config
@@ -259,13 +264,11 @@ jobs:
           set -euo pipefail
           cd "$GITHUB_WORKSPACE"
           make -j"$(nproc)" target/compile V=s IGNORE_ERRORS="n m" BUILD_LOG=1
-          kernel_version="$(make --no-print-directory -C target/linux/ val.LINUX_VERSION | tail -n 1)"
-          kernel_release="$(make --no-print-directory -C target/linux/ val.LINUX_RELEASE | tail -n 1)"
-          kernel_vermagic="$(make --no-print-directory -C target/linux/ val.LINUX_VERMAGIC | tail -n 1)"
-          test "${kernel_version}-${kernel_release}" = "$OFFICIAL_KERNEL_VERSION"
+          kernel_metadata="$(make --no-print-directory -C target/linux/ val.LINUX_VERSION val.LINUX_RELEASE val.LINUX_VERMAGIC | xargs printf '%s-%s-%s\\n')"
+          read -r kernel_version_release kernel_vermagic <<< "$kernel_metadata"
+          test "$kernel_version_release" = "$OFFICIAL_KERNEL_VERSION"
           test "$kernel_vermagic" = "$OFFICIAL_KERNEL_ABI"
-          printf "%s-%s\n%s\n" "$kernel_version" "$kernel_release" "$kernel_vermagic" \
-            > official-kernel-version-abi.txt
+          printf "%s\\n" "$kernel_metadata" > official-kernel-version-abi.txt
 
       - name: Buildbot stage - packages and firmware images
         shell: bash
