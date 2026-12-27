@@ -133,18 +133,17 @@ jobs:
           # in this OpenWrt source tree, not an executable helper.
           python3 - <<'PY'
           from pathlib import Path
-          import re
 
           path = Path(".config")
-          text = path.read_text()
+          lines = path.read_text().splitlines()
           for symbol in ("DEVEL", "CCACHE"):
-              text = re.sub(
-                  rf"(?m)^(?:# )?CONFIG_{symbol}(?:=.*| is not set)$\\n?",
-                  "",
-                  text,
-              )
-          text = text.rstrip() + "\\nCONFIG_DEVEL=y\\nCONFIG_CCACHE=y\\n"
-          path.write_text(text)
+              lines = [
+                  line for line in lines
+                  if not line.startswith(f"CONFIG_{symbol}=")
+                  and line != f"# CONFIG_{symbol} is not set"
+              ]
+          lines.extend(("CONFIG_DEVEL=y", "CONFIG_CCACHE=y"))
+          path.write_text("\n".join(lines) + "\n")
           PY
           make defconfig
           grep -Fxq 'CONFIG_DEVEL=y' .config
