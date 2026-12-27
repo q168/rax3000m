@@ -251,15 +251,12 @@ jobs:
           luci-i18n-base-zh-cn
           luci-app-samba4
           luci-i18n-samba4-zh-cn
-          luci-app-irqbalance
-          luci-i18n-irqbalance-zh-cn
           luci-app-mwan3
           luci-i18n-mwan3-zh-cn
           luci-app-p910nd
           luci-i18n-p910nd-zh-cn
           luci-app-commands
           luci-i18n-commands-zh-cn
-          irqbalance
           kmod-tcp-bbr
           cfdisk
           kmod-usb-storage
