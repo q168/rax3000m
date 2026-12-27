@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - test/rax3000m-only-25.12.7
+      - test/rax3000m-upstream-toolchain-fix-25.12.7
     paths:
       - ".github/workflows/build-rax3000m-emmc-official-packages.yml"
 
@@ -86,12 +87,14 @@ jobs:
               "  $(TOOLCHAIN_DIR)/stamp/.ver_check: $(TMP_DIR)/.build\n"
               "\tflock -x \"$(TMP_DIR)/.toolchain-ver-check.lock\" sh -c "
               "'cd \"$(TOPDIR)\"; "
-              "git log --no-show-signature --format=%h -1 toolchain > $(TMP_DIR)/.ver_check; "
-              "cmp -s $(TMP_DIR)/.ver_check \"" + chr(36) * 2 + "1\" || { "
+              "current=$$(git log --no-show-signature --format=%h -1 toolchain); "
+              "previous=$$(cat \"$$1\" 2>/dev/null || true); "
+              "[ \"$$previous\" = \"$$current\" ] || { "
               "rm -rf $(BUILD_DIR) $(STAGING_DIR) $(TOOLCHAIN_DIR) $(BUILD_DIR_TOOLCHAIN); "
               "mkdir -p $(TOOLCHAIN_DIR)/stamp; "
-              "mv $(TMP_DIR)/.ver_check \"" + chr(36) * 2 + "1\"; "
-              "}' sh \"$@\"\n"
+              "printf '%s\\n' \"$$current\" > \"$$1\"; "
+              "}; "
+              "touch \"$$1\"' sh \"$@\"\n"
           )
           count = text.count(old)
           if count != 1:
