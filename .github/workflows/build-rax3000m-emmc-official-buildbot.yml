@@ -382,8 +382,14 @@ jobs:
           d=subprocess.check_output(["git","diff","--unified=0","--",str(p)],text=True)
           removed=[x[1:] for x in d.splitlines() if x.startswith("-") and not x.startswith("---")]
           added=[x[1:] for x in d.splitlines() if x.startswith("+") and not x.startswith("+++")]
-          if any(("120000" not in x and "125000" not in x) for x in removed) or added:
+          allowed={
+            "+\\t\\t\\t\\tcpu_trip_crit: crit {","+\\t\\t\\t\\t\\ttemperature = <125000>;","+\\t\\t\\t\\t\\thysteresis = <2000>;","+\\t\\t\\t\\t\\ttype = \\"critical\\";","+\\t\\t\\t\\t};","+",
+            "+\\t\\t\\t\\tcpu_trip_hot: hot {","+\\t\\t\\t\\t\\ttemperature = <120000>;","+\\t\\t\\t\\t\\thysteresis = <2000>;","+\\t\\t\\t\\t\\ttype = \\"hot\\";","+\\t\\t\\t\\t};","+"
+          }
+          if added or not removed or any(x not in allowed for x in removed):
               raise SystemExit("DTS patch contains changes beyond removal of the two requested trip blocks")
+          if not any("120000" in x for x in removed) or not any("125000" in x for x in removed):
+              raise SystemExit("The exact 120000 and 125000 trip lines were not both removed")
           print("DTS-only source audit passed")
           PY
           printf 'source_commit=%s\n' "$OPENWRT_COMMIT" > "$EVIDENCE/source-config.txt"
@@ -442,6 +448,10 @@ jobs:
           if len(vm)!=1 or len(kc)!=1: raise SystemExit(f"Expected one kernel .vermagic and .config; found {len(vm)}, {len(kc)}")
           actual=vm[0].read_text().strip()
           if actual!=abi: raise SystemExit(f"Kernel ABI mismatch: expected {abi}, got {actual}")
+          import subprocess
+          version=subprocess.check_output(["make","--no-print-directory","-C","target/linux/","val.LINUX_VERSION","val.LINUX_RELEASE"],text=True).split()
+          if len(version)!=2 or "-".join(version)!= "6.12.122-1":
+              raise SystemExit("Kernel version/release differs from official 6.12.122-1: "+repr(version))
           (e/"kernel.config").write_bytes(kc[0].read_bytes())
           (e/"kernel-abi.json").write_text(json.dumps({"vermagic":actual,"kernel_config_sha256":hashlib.sha256(kc[0].read_bytes()).hexdigest(),"vermagic_file":str(vm[0])},indent=2)+"\n")
           kmods=sorted(str(p) for p in (Path(out)/"kmods").rglob("*") if p.is_file() and (p.name.startswith("kmod-") and p.suffix in (".ipk",".apk")))
