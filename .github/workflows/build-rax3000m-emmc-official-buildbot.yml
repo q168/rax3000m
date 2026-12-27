@@ -81,7 +81,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          set -euo pipefail
           cd "$GITHUB_WORKSPACE"
           curl -fsSL "$OFFICIAL_BASE/feeds.buildinfo" -o feeds.conf
           echo "$OFFICIAL_FEEDS_SHA256  feeds.conf" | sha256sum -c -
@@ -114,7 +113,6 @@ jobs:
       - name: Apply only the two requested DTS thermal-trip removals
         shell: bash
         run: |
-          set -euo pipefail
           set -euo pipefail
           cd "$GITHUB_WORKSPACE"
           python3 - <<'PY'
@@ -196,7 +194,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          set -euo pipefail
           cd "$GITHUB_WORKSPACE"
           ccache --max-size=5G
           make -j"$(nproc)" tools/install V=s
@@ -206,7 +203,6 @@ jobs:
       - name: Buildbot stage - kernel and kmods
         shell: bash
         run: |
-          set -euo pipefail
           set -euo pipefail
           cd "$GITHUB_WORKSPACE"
           make -j"$(nproc)" target/compile V=s IGNORE_ERRORS="n m" BUILD_LOG=1
@@ -222,7 +218,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          set -euo pipefail
           cd "$GITHUB_WORKSPACE"
           make package/cleanup V=s
           make -j"$(nproc)" package/compile V=s IGNORE_ERRORS="n m" BUILD_LOG=1
@@ -236,7 +231,6 @@ jobs:
       - name: Verify manifest, ABI, thermal change and official boot artifacts
         shell: bash
         run: |
-          set -euo pipefail
           set -euo pipefail
           cd "$GITHUB_WORKSPACE"
           OUT="bin/targets/mediatek/filogic"
