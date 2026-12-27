@@ -47,13 +47,23 @@ jobs:
           set -euxo pipefail
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           test "$(git rev-parse HEAD)" = "$OPENWRT_COMMIT"
-          apt-get update
-          apt-get install -y --no-install-recommends \
-            clang flex bison gettext libssl-dev python3-setuptools python3-dev \
-            rsync swig unzip zlib1g-dev wget curl libelf-dev libncurses-dev \
-            xsltproc file device-tree-compiler
-          apt-get clean
-          rm -rf /var/lib/apt/lists/*
+          # The official Buildbot worker image is pre-provisioned with the build
+          # toolchain. Do not mutate its pinned Debian environment with apt:
+          # Bullseye security package indexes can point at expired package URLs.
+          for tool in bash git make gcc g++ python3 perl tar findutils diffutils \
+                      clang flex bison msgfmt rsync swig unzip wget curl \
+                      xsltproc file dtc ccache; do
+            command -v "$tool" >/dev/null || {
+              echo "Missing required Buildbot worker tool: $tool" >&2
+              exit 1
+            }
+          done
+          for header in openssl/ssl.h ncurses.h zlib.h elf.h; do
+            test -r "/usr/include/$header" || {
+              echo "Missing required build header: /usr/include/$header" >&2
+              exit 1
+            }
+          done
           chown -R buildbot:buildbot "$GITHUB_WORKSPACE"
           echo "OpenWrt source commit: $(git rev-parse HEAD)"
 
