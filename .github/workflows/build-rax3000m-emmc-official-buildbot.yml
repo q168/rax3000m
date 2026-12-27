@@ -1,0 +1,278 @@
+name: Build RAX3000M eMMC - OpenWrt 25.12.7 Buildbot-matched
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - rax3000m-25.12.7-official-buildbot-match
+    paths:
+      - ".github/workflows/build-rax3000m-emmc-official-buildbot.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rax3000m-25.12.7-official-buildbot-match-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: OpenWrt 25.12.7 official Buildbot stages + two thermal-trip edits
+    runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io/openwrt/buildbot/buildworker-v3.11.8:v27
+      options: --user root
+    timeout-minutes: 360
+
+    env:
+      OPENWRT_COMMIT: 9b2171e9c4934faed2e074f9075c26686b55b505
+      OFFICIAL_BASE: https://downloads.openwrt.org/releases/25.12.7/targets/mediatek/filogic
+      OFFICIAL_CONFIG_SHA256: 3ab7e73785f2f4e03ab58a94e411a3fd7a4e1f0cb23e543903bdb046d5cd8c69
+      OFFICIAL_FEEDS_SHA256: 4b47151d04dfea98dcd5419f23804d686f2a4c2ed25983df9d736e50ebc97e77
+      OFFICIAL_KERNEL_ABI: d8fec27422a1f85c9ef6749beff86102
+      OFFICIAL_KERNEL_VERSION: 6.12.122-1
+      DEBIAN_FRONTEND: noninteractive
+
+    steps:
+      - name: Checkout the exact OpenWrt 25.12.7 release source
+        uses: actions/checkout@v4
+        with:
+          repository: openwrt/openwrt
+          ref: v25.12.7
+          fetch-depth: 0
+
+      - name: Prepare the official Buildbot worker environment
+        shell: bash
+        run: |
+          set -euxo pipefail
+          test "$(git rev-parse HEAD)" = "$OPENWRT_COMMIT"
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            clang flex bison gettext libssl-dev python3-setuptools python3-dev \
+            rsync swig unzip zlib1g-dev wget curl libelf-dev libncurses-dev \
+            xsltproc file device-tree-compiler
+          apt-get clean
+          rm -rf /var/lib/apt/lists/*
+          chown -R buildbot:buildbot "$GITHUB_WORKSPACE"
+          echo "OpenWrt source commit: $(git rev-parse HEAD)"
+
+      - name: Load the exact official 25.12.7 feeds and config
+        shell: bash
+        run: |
+          set -euo pipefail
+          runuser -u buildbot --preserve-environment -- bash -c '
+            set -euo pipefail
+            cd "$GITHUB_WORKSPACE"
+            curl -fsSL "$OFFICIAL_BASE/feeds.buildinfo" -o feeds.conf
+            echo "$OFFICIAL_FEEDS_SHA256  feeds.conf" | sha256sum -c -
+            ./scripts/feeds update
+            ./scripts/feeds install -a
+
+            curl -fsSL "$OFFICIAL_BASE/config.buildinfo" -o config.buildinfo
+            echo "$OFFICIAL_CONFIG_SHA256  config.buildinfo" | sha256sum -c -
+            cp config.buildinfo .config
+            make defconfig
+
+            for option in \
+              "CONFIG_TARGET_mediatek=y" \
+              "CONFIG_TARGET_mediatek_filogic=y" \
+              "CONFIG_TARGET_MULTI_PROFILE=y" \
+              "CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_cmcc_rax3000m=y" \
+              "CONFIG_ALL_KMODS=y" \
+              "CONFIG_ALL_NONSHARED=y" \
+              "CONFIG_BUILDBOT=y" \
+              "CONFIG_TARGET_PER_DEVICE_ROOTFS=y" \
+              "CONFIG_REPRODUCIBLE_DEBUG_INFO=y" \
+              "CONFIG_TARGET_ALL_PROFILES=y"; do
+              grep -Fxq "$option" .config || {
+                echo "Missing official config option: $option" >&2
+                exit 1
+              }
+            done
+            sha256sum .config > official-defconfig.sha256
+          '
+
+      - name: Apply only the two requested DTS thermal-trip removals
+        shell: bash
+        run: |
+          set -euo pipefail
+          runuser -u buildbot --preserve-environment -- bash -c '
+            set -euo pipefail
+            cd "$GITHUB_WORKSPACE"
+            python3 - <<'PY'
+            from pathlib import Path
+            import re
+
+            patch = Path("target/linux/mediatek/patches-6.12/117-complete-mt7981b-dtsi.patch")
+            text = patch.read_text()
+
+            blocks = {
+                "125C Critical": (
+                    "+\t\t\t\tcpu_trip_crit: crit {\n"
+                    "+\t\t\t\t\ttemperature = <125000>;\n"
+                    "+\t\t\t\t\thysteresis = <2000>;\n"
+                    "+\t\t\t\t\ttype = \"critical\";\n"
+                    "+\t\t\t\t};\n"
+                    "+\n"
+                ),
+                "120C Hot": (
+                    "+\t\t\t\tcpu_trip_hot: hot {\n"
+                    "+\t\t\t\t\ttemperature = <120000>;\n"
+                    "+\t\t\t\t\thysteresis = <2000>;\n"
+                    "+\t\t\t\t\ttype = \"hot\";\n"
+                    "+\t\t\t\t};\n"
+                    "+\n"
+                ),
+            }
+
+            for name, block in blocks.items():
+                if text.count(block) != 1:
+                    raise SystemExit(f"{name}: expected exactly one block")
+
+            for name, block in blocks.items():
+                pos = text.find(block)
+                hunk_start = text.rfind("@@ ", 0, pos)
+                header_end = text.find("\n", hunk_start)
+                header = text[hunk_start:header_end]
+                match = re.match(r"^(@@ -\d+(?:,\d+)? \+\d+,)(\d+)( @@.*)$", header)
+                if not match:
+                    raise SystemExit(f"{name}: unsupported patch hunk: {header}")
+                new_count = int(match.group(2)) - len(block.splitlines())
+                text = (
+                    text[:hunk_start]
+                    + match.group(1) + str(new_count) + match.group(3)
+                    + text[header_end:pos]
+                    + text[pos + len(block):]
+                )
+
+            for forbidden in (
+                "cpu_trip_crit: crit", "cpu_trip_hot: hot",
+                "temperature = <125000>;", "temperature = <120000>;",
+            ):
+                if forbidden in text:
+                    raise SystemExit(f"Thermal edit failed: {forbidden}")
+
+            for required in (
+                "cpu_trip_active_high: active-high",
+                "cpu_trip_active_med: active-med",
+                "cpu_trip_active_low: active-low",
+                "temperature = <115000>;",
+                "temperature = <85000>;",
+                "temperature = <60000>;",
+            ):
+                if required not in text:
+                    raise SystemExit(f"Required active trip missing: {required}")
+
+            patch.write_text(text)
+            print("Only 120C Hot and 125C Critical trip blocks removed.")
+            PY
+          '
+
+      - name: Buildbot stage - download sources
+        shell: bash
+        run: |
+          runuser -u buildbot --preserve-environment -- bash -c '
+            cd "$GITHUB_WORKSPACE"
+            make -j"$(nproc)" download V=s
+          '
+
+      - name: Buildbot stage - tools and toolchain
+        shell: bash
+        run: |
+          runuser -u buildbot --preserve-environment -- bash -c '
+            set -euo pipefail
+            cd "$GITHUB_WORKSPACE"
+            export CC="ccache gcc"
+            export CXX="ccache g++"
+            make -j"$(nproc)" tools/install V=s
+            make -j"$(nproc)" toolchain/install V=s
+            make package/base-files/clean V=s
+          '
+
+      - name: Buildbot stage - kernel and kmods
+        shell: bash
+        run: |
+          runuser -u buildbot --preserve-environment -- bash -c '
+            set -euo pipefail
+            cd "$GITHUB_WORKSPACE"
+            make -j"$(nproc)" target/compile V=s IGNORE_ERRORS="n m" BUILD_LOG=1
+            read -r kernel_version kernel_release kernel_vermagic < <(
+              make --no-print-directory -C target/linux/ \
+                val.LINUX_VERSION val.LINUX_RELEASE val.LINUX_VERMAGIC
+            )
+            test "${kernel_version}-${kernel_release}" = "$OFFICIAL_KERNEL_VERSION"
+            test "$kernel_vermagic" = "$OFFICIAL_KERNEL_ABI"
+            printf "%s-%s\n%s\n" "$kernel_version" "$kernel_release" "$kernel_vermagic" \
+              > official-kernel-version-abi.txt
+          '
+
+      - name: Buildbot stage - packages and firmware images
+        shell: bash
+        run: |
+          runuser -u buildbot --preserve-environment -- bash -c '
+            set -euo pipefail
+            cd "$GITHUB_WORKSPACE"
+            make package/cleanup V=s
+            make -j"$(nproc)" package/compile V=s IGNORE_ERRORS="n m" BUILD_LOG=1
+            make -j"$(nproc)" package/install V=s
+            make -j"$(nproc)" target/install V=s
+            make -j1 buildinfo V=s
+            make -j1 json_overview_image_info V=s
+          '
+
+      - name: Verify manifest, ABI, thermal change and official boot artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          runuser -u buildbot --preserve-environment -- bash -c '
+            set -euo pipefail
+            cd "$GITHUB_WORKSPACE"
+            OUT="bin/targets/mediatek/filogic"
+            test -s "$OUT/openwrt-25.12.7-mediatek-filogic.manifest"
+            curl -fsSL "$OFFICIAL_BASE/openwrt-25.12.7-mediatek-filogic.manifest" \
+              -o official-manifest
+            diff -u <(LC_ALL=C sort official-manifest) \
+                    <(LC_ALL=C sort "$OUT/openwrt-25.12.7-mediatek-filogic.manifest")
+
+            mapfile -t vermagic_files < <(
+              find build_dir/target-* -path "*/linux-mediatek_filogic/linux-*/.vermagic" -type f
+            )
+            test "${#vermagic_files[@]}" -eq 1
+            actual_abi="$(tr -d "\r\n" < "${vermagic_files[0]}")"
+            test "$actual_abi" = "$OFFICIAL_KERNEL_ABI"
+
+            test -s "$OUT/openwrt-25.12.7-mediatek-filogic-cmcc_rax3000m-initramfs-recovery.itb"
+            test -s "$OUT/openwrt-25.12.7-mediatek-filogic-cmcc_rax3000m-squashfs-sysupgrade.itb"
+
+            # These eMMC boot components are not affected by the DTS thermal-trip edit.
+            cat > official-emmc-hashes <<EOF
+            df0029c7dbd3880be2d01780a27fdc40312790586eb57756b00247b7401c831c  $OUT/openwrt-25.12.7-mediatek-filogic-cmcc_rax3000m-emmc-ddr3-bl31-uboot.fip
+            ab96d0747b079e7a9dd8851b38278645d3ea76b7e1650d64ae0bbece8b1abe08  $OUT/openwrt-25.12.7-mediatek-filogic-cmcc_rax3000m-emmc-ddr3-preloader.bin
+            ced3e8700444f10546bf76865ed3bdc099c1dd063e9b986d063058241df839a2  $OUT/openwrt-25.12.7-mediatek-filogic-cmcc_rax3000m-emmc-ddr4-bl31-uboot.fip
+            11cda18f1470b2050a69bcade6653ec5b06bff32c086346a6375e061ab016e15  $OUT/openwrt-25.12.7-mediatek-filogic-cmcc_rax3000m-emmc-ddr4-preloader.bin
+            6decc5e0ac9ef38bc78f4de8d4df825473a248898c24add4252cd74006f2fd20  $OUT/openwrt-25.12.7-mediatek-filogic-cmcc_rax3000m-emmc-gpt.bin
+            EOF
+            sha256sum -c official-emmc-hashes
+
+            find "$OUT" -maxdepth 1 -type f -name "*cmcc_rax3000m*" -print
+            sha256sum "$OUT"/*cmcc_rax3000m* > "$OUT/rax3000m-buildbot-match.sha256"
+            cp official-kernel-version-abi.txt "$OUT/"
+            cp official-defconfig.sha256 "$OUT/"
+            cp official-manifest "$OUT/"
+          '
+
+      - name: Upload RAX3000M firmware and verification evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: rax3000m-25.12.7-buildbot-match-${{ github.run_number }}
+          path: |
+            bin/targets/mediatek/filogic/*cmcc_rax3000m*
+            bin/targets/mediatek/filogic/rax3000m-buildbot-match.sha256
+            bin/targets/mediatek/filogic/official-kernel-version-abi.txt
+            bin/targets/mediatek/filogic/official-defconfig.sha256
+            bin/targets/mediatek/filogic/official-manifest
+            bin/targets/mediatek/filogic/openwrt-25.12.7-mediatek-filogic.manifest
+            bin/targets/mediatek/filogic/sha256sums
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
