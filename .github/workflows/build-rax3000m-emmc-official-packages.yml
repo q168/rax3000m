@@ -81,6 +81,32 @@ jobs:
           echo "$OFFICIAL_CONFIG_SHA256  config.buildinfo" | sha256sum -c -
           cp config.buildinfo .config
 
+          # Keep the official configuration as the starting point. Narrow only
+          # the selected device profiles and build-all switches for RAX3000M.
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          config = Path(".config")
+          lines = config.read_text().splitlines()
+
+          def set_symbol(name, value):
+              global lines
+              pattern = re.compile(rf"^(?:CONFIG_{re.escape(name)}=.*|# CONFIG_{re.escape(name)} is not set)$")
+              replacement = f"CONFIG_{name}={value}" if value != "n" else f"# CONFIG_{name} is not set"
+              found = False
+              updated = []
+              for line in lines:
+                  if pattern.match(line):
+                      if not found:
+                          updated.append(replacement)
+                          found = True
+                  else:
+                      updated.append(line)
+              if not found:
+                  updated.append(replacement)
+              lines = updated
+
           # Additional packages requested for the packages variant.
           # Replace the default dnsmasq and minimal WPA implementation.
           packages = [
@@ -132,33 +158,8 @@ jobs:
           set_symbol("PACKAGE_dnsmasq", "n")
           set_symbol("PACKAGE_wpad-basic-mbedtls", "n")
 
-          # Keep the official configuration as the starting point. Narrow only
-          # the selected device profiles and build-all switches for RAX3000M.
-          python3 - <<'PY'
-          from pathlib import Path
-          import re
-
-          config = Path(".config")
-          lines = config.read_text().splitlines()
-
-          def set_symbol(name, value):
-              global lines
-              pattern = re.compile(rf"^(?:CONFIG_{re.escape(name)}=.*|# CONFIG_{re.escape(name)} is not set)$")
-              replacement = f"CONFIG_{name}={value}" if value != "n" else f"# CONFIG_{name} is not set"
-              found = False
-              updated = []
-              for line in lines:
-                  if pattern.match(line):
-                      if not found:
-                          updated.append(replacement)
-                          found = True
-                  else:
-                      updated.append(line)
-              if not found:
-                  updated.append(replacement)
-              lines = updated
-
           # ALL selects both ALL_KMODS and ALL_NONSHARED. Disable all three
+ and ALL_NONSHARED. Disable all three
           # explicitly so Kconfig cannot re-enable the broad package builds.
           for symbol in ("ALL", "ALL_KMODS", "ALL_NONSHARED", "TARGET_ALL_PROFILES"):
               set_symbol(symbol, "n")
