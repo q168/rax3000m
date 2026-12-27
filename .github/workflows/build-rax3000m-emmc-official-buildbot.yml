@@ -110,31 +110,79 @@ jobs:
           CCXX: g++
           CCACHE: ccache
 
-      - name: Load the exact official 25.12.7 config
+      - name: Load and validate the exact official 25.12.7 config
         shell: bash
         run: |
           set -euo pipefail
           cd "$GITHUB_WORKSPACE"
-          curl -fsSL "$OFFICIAL_BASE/config.buildinfo" -o config.buildinfo
-          echo "$OFFICIAL_CONFIG_SHA256  config.buildinfo" | sha256sum -c -
+
+          # Verify the exact downloaded bytes before normalizing line endings.
+          curl -fsSL "$OFFICIAL_BASE/config.buildinfo" -o config.buildinfo.raw
+          echo "$OFFICIAL_CONFIG_SHA256  config.buildinfo.raw" | sha256sum -c -
+
+          # The published config.buildinfo uses CR line separators. Normalize CRLF/CR
+          # to LF so Kconfig reads every official setting as an individual line.
+          python3 - <<'PY'
+          from pathlib import Path
+
+          raw = Path("config.buildinfo.raw").read_bytes()
+          normalized = raw.replace(b"\\r\\n", b"\\n").replace(b"\\r", b"\\n")
+          if not normalized.endswith(b"\\n"):
+              normalized += b"\\n"
+          lines = normalized.decode("utf-8").splitlines()
+          if len(lines) < 400:
+              raise SystemExit(f"Official config unexpectedly has only {len(lines)} lines after normalization")
+          if "CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_cmcc_rax3000m=y" not in lines:
+              raise SystemExit("Official config does not select CMCC RAX3000M")
+          Path("config.buildinfo").write_bytes(normalized)
+          print(f"Normalized official config: {len(lines)} lines")
+          PY
+
           cp config.buildinfo .config
           make defconfig
-          cmp -s config.buildinfo .config || {
-            echo "Final .config differs from the official config.buildinfo" >&2
-            diff -u config.buildinfo .config || true
-            exit 1
-          }
 
-          for option in \
-            "CONFIG_TARGET_mediatek=y" \
-            "CONFIG_TARGET_mediatek_filogic=y" \
-            "CONFIG_TARGET_MULTI_PROFILE=y" \
-            "CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_cmcc_rax3000m=y" \
-            "CONFIG_ALL_KMODS=y" \
-            "CONFIG_ALL_NONSHARED=y" \
-            "CONFIG_BUILDBOT=y" \
-            "CONFIG_TARGET_PER_DEVICE_ROOTFS=y" \
-            "CONFIG_REPRODUCIBLE_DEBUG_INFO=y" \
+          # Verify every explicit official setting survived Kconfig normalization.
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          def read_config(path):
+              values = {}
+              for line in Path(path).read_text().splitlines():
+                  if line.startswith("CONFIG_") and "=" in line:
+                      key, value = line.split("=", 1)
+                      values[key] = value
+                  else:
+                      match = re.fullmatch(r"# (CONFIG_[A-Za-z0-9_]+) is not set", line)
+                      if match:
+                          values[match.group(1)] = "n"
+              return values
+
+          expected = read_config("config.buildinfo")
+          actual = read_config(".config")
+          mismatches = [
+              (key, value, actual.get(key, "<missing>"))
+              for key, value in expected.items()
+              if actual.get(key) != value
+          ]
+          if mismatches:
+              print("Official config settings not preserved by make defconfig:")
+              for key, expected_value, actual_value in mismatches:
+                  print(f"{key}: expected {expected_value}, got {actual_value}")
+              raise SystemExit(1)
+          print(f"Verified {len(expected)} explicit official config settings.")
+          PY
+
+          for option in \\
+            "CONFIG_TARGET_mediatek=y" \\
+            "CONFIG_TARGET_mediatek_filogic=y" \\
+            "CONFIG_TARGET_MULTI_PROFILE=y" \\
+            "CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_cmcc_rax3000m=y" \\
+            "CONFIG_ALL_KMODS=y" \\
+            "CONFIG_ALL_NONSHARED=y" \\
+            "CONFIG_BUILDBOT=y" \\
+            "CONFIG_TARGET_PER_DEVICE_ROOTFS=y" \\
+            "CONFIG_REPRODUCIBLE_DEBUG_INFO=y" \\
             "CONFIG_TARGET_ALL_PROFILES=y"; do
             grep -Fxq "$option" .config || {
               echo "Missing official config option: $option" >&2
