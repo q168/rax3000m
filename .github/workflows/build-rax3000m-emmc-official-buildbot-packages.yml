@@ -819,7 +819,7 @@ jobs:
             "overall":"PASS",
             "checks":{
               "1_source_device_config":"PASS",
-              "2_installed_packages_and_dependencies":"PASS",
+              "2_official_packages_preserved_requested_packages_added_and_dependencies":"PASS",
               "3_kernel_abi_config_and_kmods":"PASS",
               "4_runtime_baseline":"PASS",
               "5_fit_dtb_gpt_and_emmc_boot_components":"PASS",
@@ -831,7 +831,7 @@ jobs:
             "accepted_functional_difference":"Removal of the 120000 Hot and 125000 Critical DTS thermal trips, plus the package additions and explicit package-variant replacements recorded in package-audit-summary.json."
           }
           (e/"six-part-verification.json").write_text(json.dumps(report,indent=2)+"\n")
-          (e/"six-part-verification.txt").write_text("PASS: all implemented audit gates passed. Scope limitations are documented in six-part-verification.json.\n")
+          (e/"six-part-verification.txt").write_text("PASS: all implemented package-extension and six-part audit gates passed. Scope limitations are documented in six-part-verification.json.\n")
           PY
 
           find "$OUT" -maxdepth 1 -type f -name '*cmcc_rax3000m*' -print | LC_ALL=C sort > "$EVIDENCE/device-artifacts.txt"
