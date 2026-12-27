@@ -59,9 +59,48 @@ jobs:
             g++-multilib gettext git libncurses-dev libssl-dev \
             python3 python3-setuptools python3-dev rsync swig \
             unzip zlib1g-dev file wget curl ccache libelf-dev \
-            ecj fastjar java-propose-classpath xsltproc
+            ecj fastjar java-propose-classpath xsltproc util-linux
           sudo apt-get clean
           sudo rm -rf /var/lib/apt/lists/*
+
+      - name: Serialize the official 25.12.7 buildbot toolchain check
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v flock
+          python3 - <<'PY'
+          from pathlib import Path
+
+          path = Path("toolchain/Makefile")
+          text = path.read_text()
+          old = (
+              "  $(TOOLCHAIN_DIR)/stamp/.ver_check: $(TMP_DIR)/.build\n"
+              "\tcd \"$(TOPDIR)\"; git log --no-show-signature --format=%h -1 toolchain > $(TMP_DIR)/.ver_check\n"
+              "\tcmp -s $(TMP_DIR)/.ver_check $@ || { \\\n"
+              "\t\trm -rf $(BUILD_DIR) $(STAGING_DIR) $(TOOLCHAIN_DIR) $(BUILD_DIR_TOOLCHAIN); \\\n"
+              "\t\tmkdir -p $(TOOLCHAIN_DIR)/stamp; \\\n"
+              "\t\tmv $(TMP_DIR)/.ver_check $@; \\\n"
+              "\t}\n"
+          )
+          new = (
+              "  $(TOOLCHAIN_DIR)/stamp/.ver_check: $(TMP_DIR)/.build\n"
+              "\tflock -x \"$(TMP_DIR)/.toolchain-ver-check.lock\" sh -c "
+              "'cd \"$(TOPDIR)\"; "
+              "git log --no-show-signature --format=%h -1 toolchain > $(TMP_DIR)/.ver_check; "
+              "cmp -s $(TMP_DIR)/.ver_check \"$1\" || { "
+              "rm -rf $(BUILD_DIR) $(STAGING_DIR) $(TOOLCHAIN_DIR) $(BUILD_DIR_TOOLCHAIN); "
+              "mkdir -p $(TOOLCHAIN_DIR)/stamp; "
+              "mv $(TMP_DIR)/.ver_check \"$1\"; "
+              "}' sh \"$@\"\n"
+          )
+          count = text.count(old)
+          if count != 1:
+              raise SystemExit(f"Expected one untouched 25.12.7 buildbot check, found {count}")
+          if "toolchain-ver-check.lock" in text:
+              raise SystemExit("Lock patch already appears in toolchain/Makefile")
+          path.write_text(text.replace(old, new))
+          print("Serialized the complete buildbot version check with util-linux flock.")
+          PY
 
       - name: Load the exact official 25.12.7 feeds
         shell: bash
