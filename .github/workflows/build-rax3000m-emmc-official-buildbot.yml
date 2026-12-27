@@ -210,6 +210,8 @@ jobs:
           patch.write_text(text)
           print("Only 120C Hot and 125C Critical trip blocks removed.")
           PY
+          test "$(git diff --name-only)" = "target/linux/mediatek/patches-6.12/117-complete-mt7981b-dtsi.patch"
+          git diff --check
 
       - name: Buildbot stage - prepare GNU tar
         shell: bash
@@ -293,6 +295,8 @@ jobs:
             --include='/kmod-*.ipk' \
             --include='/kmod-*.apk' \
             --exclude='*' -va "$OUT/packages/" "$KMOD_DIR/"
+          test -d "$KMOD_DIR"
+          find "$KMOD_DIR" -maxdepth 1 -type f -name 'kmod-*' -print -quit | grep -q .
 
           make -j"$(nproc)" package/index V=s CONFIG_SIGNED_PACKAGES=
           make -j"$(nproc)" package/index V=s CONFIG_SIGNED_PACKAGES= \
