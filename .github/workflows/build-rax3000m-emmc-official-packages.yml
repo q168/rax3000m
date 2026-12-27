@@ -87,10 +87,10 @@ jobs:
               "\tflock -x \"$(TMP_DIR)/.toolchain-ver-check.lock\" sh -c "
               "'cd \"$(TOPDIR)\"; "
               "git log --no-show-signature --format=%h -1 toolchain > $(TMP_DIR)/.ver_check; "
-              "cmp -s $(TMP_DIR)/.ver_check \"$1\" || { "
+              "cmp -s $(TMP_DIR)/.ver_check \"" + chr(36) * 2 + "1\" || { "
               "rm -rf $(BUILD_DIR) $(STAGING_DIR) $(TOOLCHAIN_DIR) $(BUILD_DIR_TOOLCHAIN); "
               "mkdir -p $(TOOLCHAIN_DIR)/stamp; "
-              "mv $(TMP_DIR)/.ver_check \"$1\"; "
+              "mv $(TMP_DIR)/.ver_check \"" + chr(36) * 2 + "1\"; "
               "}' sh \"$@\"\n"
           )
           count = text.count(old)
