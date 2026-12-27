@@ -30,8 +30,6 @@ jobs:
       OFFICIAL_KERNEL_VERSION: 6.12.122-1
       DEBIAN_FRONTEND: noninteractive
       CCACHE_DIR: ${{ github.workspace }}/.ccache
-      CCACHE_BASEDIR: ${{ github.workspace }}
-      CCACHE_COMPILERCHECK: content
 
     steps:
       - name: Checkout the exact OpenWrt 25.12.7 release source
@@ -82,6 +80,20 @@ jobs:
           test "$(git rev-parse HEAD)" = "$OPENWRT_COMMIT"
           echo "OpenWrt source commit: $(git rev-parse HEAD)"
 
+      - name: Prepare the official Buildbot ccache compiler wrappers
+        shell: bash
+        run: |
+          set -euxo pipefail
+          cat > ccache_cc.sh <<'SH'
+          #!/bin/sh
+          exec ${CCACHE} ${CCC} "$@"
+          SH
+          cat > ccache_cxx.sh <<'SH'
+          #!/bin/sh
+          exec ${CCACHE} ${CCXX} "$@"
+          SH
+          chmod 755 ccache_cc.sh ccache_cxx.sh
+
       - name: Load the exact official 25.12.7 feeds and config
         shell: bash
         run: |
@@ -91,6 +103,12 @@ jobs:
           echo "$OFFICIAL_FEEDS_SHA256  feeds.conf" | sha256sum -c -
           ./scripts/feeds update
           ./scripts/feeds install -a
+        env:
+          CC: ${{ github.workspace }}/ccache_cc.sh
+          CXX: ${{ github.workspace }}/ccache_cxx.sh
+          CCC: gcc
+          CCXX: g++
+          CCACHE: ccache
 
           curl -fsSL "$OFFICIAL_BASE/config.buildinfo" -o config.buildinfo
           echo "$OFFICIAL_CONFIG_SHA256  config.buildinfo" | sha256sum -c -
@@ -188,6 +206,19 @@ jobs:
           print("Only 120C Hot and 125C Critical trip blocks removed.")
           PY
 
+      - name: Buildbot stage - prepare GNU tar
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE"
+          make -j"$(nproc)" tools/tar/compile V=s
+        env:
+          CC: ${{ github.workspace }}/ccache_cc.sh
+          CXX: ${{ github.workspace }}/ccache_cxx.sh
+          CCC: gcc
+          CCXX: g++
+          CCACHE: ccache
+
       - name: Buildbot stage - download sources
         shell: bash
         run: |
@@ -195,15 +226,32 @@ jobs:
           cd "$GITHUB_WORKSPACE"
           make -j"$(nproc)" download V=s
 
-      - name: Buildbot stage - tools and toolchain
+      - name: Buildbot stage - clean base-files
         shell: bash
         run: |
           set -euo pipefail
           cd "$GITHUB_WORKSPACE"
-          ccache --max-size=5G
-          make -j"$(nproc)" tools/install V=s
-          make -j"$(nproc)" toolchain/install V=s
           make package/base-files/clean V=s
+
+      - name: Buildbot stage - tools/install
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE"
+          make -j"$(nproc)" tools/install V=s
+        env:
+          CC: ${{ github.workspace }}/ccache_cc.sh
+          CXX: ${{ github.workspace }}/ccache_cxx.sh
+          CCC: gcc
+          CCXX: g++
+          CCACHE: ccache
+
+      - name: Buildbot stage - toolchain/install
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE"
+          make -j"$(nproc)" toolchain/install V=s
 
       - name: Buildbot stage - kernel and kmods
         shell: bash
@@ -228,10 +276,10 @@ jobs:
           make -j"$(nproc)" package/compile V=s IGNORE_ERRORS="n m" BUILD_LOG=1
           make -j"$(nproc)" package/install V=s
           make -j"$(nproc)" target/install V=s
-          make -j1 buildinfo V=s
-          make -j1 json_overview_image_info V=s
-          make package/index V=s
-          make checksum V=s
+          make -j1 buildinfo V=s || true
+          make -j1 json_overview_image_info V=s || true
+          make -j"$(nproc)" package/index V=s CONFIG_SIGNED_PACKAGES=
+          make -j1 checksum V=s
 
       - name: Verify manifest, ABI, thermal change and official boot artifacts
         shell: bash
