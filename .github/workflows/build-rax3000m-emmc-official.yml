@@ -128,10 +128,26 @@ jobs:
             }
           done
 
-          # ccache is a compiler wrapper/cache setting; it does not replace
-          # target, kernel, package, feed, or module selections.
-          ./scripts/config --enable CCACHE
+          # OpenWrt exposes CCACHE only when developer options are enabled.
+          # Set both symbols in .config directly; scripts/config is a directory
+          # in this OpenWrt source tree, not an executable helper.
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          path = Path(".config")
+          text = path.read_text()
+          for symbol in ("DEVEL", "CCACHE"):
+              text = re.sub(
+                  rf"(?m)^(?:# )?CONFIG_{symbol}(?:=.*| is not set)$\\n?",
+                  "",
+                  text,
+              )
+          text = text.rstrip() + "\\nCONFIG_DEVEL=y\\nCONFIG_CCACHE=y\\n"
+          path.write_text(text)
+          PY
           make defconfig
+          grep -Fxq 'CONFIG_DEVEL=y' .config
           grep -Fxq 'CONFIG_CCACHE=y' .config
 
           echo "Official target configuration verified; compiler cache enabled."
