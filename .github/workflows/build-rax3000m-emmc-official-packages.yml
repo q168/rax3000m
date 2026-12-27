@@ -394,6 +394,18 @@ jobs:
         run: |
           make download -j"$(nproc)" V=s
 
+      - name: Pre-build host ccache
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          make tools/ccache/compile V=s
+
+          test -x staging_dir/host/bin/ccache
+
+          echo "Host ccache is ready."
+          staging_dir/host/bin/ccache --version
+
       - name: Build with the official target configuration
         run: |
           make -j"$(nproc)" V=s
