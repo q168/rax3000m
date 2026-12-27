@@ -2,6 +2,11 @@ name: Build RAX3000M eMMC - OpenWrt 25.12.7 Buildbot-matched
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - rax3000m-25.12.7-official-buildbot-match
+    paths:
+      - ".github/workflows/build-rax3000m-emmc-official-buildbot.yml"
 
 permissions:
   contents: read
