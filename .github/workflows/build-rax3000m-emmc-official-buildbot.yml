@@ -265,10 +265,12 @@ jobs:
           cd "$GITHUB_WORKSPACE"
           make -j"$(nproc)" target/compile V=s IGNORE_ERRORS="n m" BUILD_LOG=1
           kernel_metadata="$(make --no-print-directory -C target/linux/ val.LINUX_VERSION val.LINUX_RELEASE val.LINUX_VERMAGIC | xargs printf '%s-%s-%s\\n')"
-          read -r kernel_version_release kernel_vermagic <<< "$kernel_metadata"
+          kernel_version_release="${kernel_metadata%-*}"
+          kernel_vermagic="${kernel_metadata##*-}"
           test "$kernel_version_release" = "$OFFICIAL_KERNEL_VERSION"
           test "$kernel_vermagic" = "$OFFICIAL_KERNEL_ABI"
-          printf "%s\\n" "$kernel_metadata" > official-kernel-version-abi.txt
+          printf "%s %s\\n" "$kernel_version_release" "$kernel_vermagic" \
+            > official-kernel-version-abi.txt
 
       - name: Buildbot stage - packages and firmware images
         shell: bash
