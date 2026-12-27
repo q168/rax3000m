@@ -709,7 +709,7 @@ jobs:
           audit_deps(built,"Built rootfs"); audit_deps(official,"Official RAX3000M rootfs")
           manifest={}
           for line in (out/"openwrt-25.12.7-mediatek-filogic.manifest").read_text().splitlines():
-              m=re.match(r"^(\\S+)\\s+-\\s+(\\S+)",line)
+              m=re.match(r"^(\S+)\s+-\s+(\S+)",line)
               if m: manifest[m.group(1)]=m.group(2)
           built_versions={x["name"]:x["version"] for x in built}
           if manifest!=built_versions: raise SystemExit("Generated target manifest differs from built rootfs installed DB")
@@ -718,7 +718,7 @@ jobs:
           (e/"package-audit-summary.json").write_text(json.dumps({"official_device_packages":len(official),"built_device_packages":len(built),"official_packages_preserved":len(set(o)-removed_expected),"official_versions_and_architectures_unchanged":True,"requested_packages_installed":sorted(set(requested)&set(b)),"added_packages_and_dependencies":added,"replaced_official_packages":sorted(removed_expected),"built_dependency_records_checked":sum(bool(x["depends"]) for x in built),"official_dependency_records_checked":sum(bool(x["depends"]) for x in official),"unresolved_dependencies":0,"official_db":str(official_dbs[0]),"built_db":str(built_dbs[0])},indent=2)+"\n")
           (e/"installed-package-db.txt").write_text(btext)
           (e/"official-installed-package-db.txt").write_text(otext)
-          print(f"Official device package DB exactly matches custom rootfs: {len(built)} packages")
+          print(f"Package extension audit passed: {len(official)} official packages, {len(built)} built packages, {len(added)} additions/dependencies")
           PY
 
           # 3. Kernel config, vermagic/ABI and kmod inventory.
@@ -826,6 +826,15 @@ jobs:
             bin/targets/mediatek/filogic/kmods/**
             bin/targets/mediatek/filogic/verification/**
             official-defconfig.sha256
+            requested-packages.txt
+            package-replacements.json
+            package-selection.json
+            package-selection-final.json
+            official-installed-packages.json
+            official-installed-package-names.txt
+            official-rax3000m-sysupgrade.itb
+            official-rax3000m-fit-list.txt
+            packages-defconfig.sha256
             config.buildinfo.raw
             config.buildinfo
             .config
