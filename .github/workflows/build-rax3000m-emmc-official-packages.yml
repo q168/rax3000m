@@ -6,6 +6,7 @@ on:
     branches:
       - test/rax3000m-only-25.12.7
       - test/rax3000m-upstream-toolchain-fix-25.12.7
+      - test/rax3000m-actions-cache-25.12.7
     paths:
       - ".github/workflows/build-rax3000m-emmc-official-packages.yml"
 
@@ -135,13 +136,11 @@ jobs:
           echo "$OFFICIAL_CONFIG_SHA256  config.buildinfo" | sha256sum -c -
           cp config.buildinfo .config
 
-          # Enable ccache as a build accelerator only; target configuration stays unchanged.
-          python3 - <<'PY'
-          from pathlib import Path
-          import re
-          path = Path('.config')
-          lines = path.read_text().splitlines()
-          pattern = re.compile(r'^(?:CONFIG_CCACHE=.*|# CONFIG_CCACHE is not set)          # Keep the official configuration as the starting point. Narrow only
+          # Enable compiler caching; this changes build execution, not target ABI.
+          sed -i '/^CONFIG_CCACHE=/d; /^# CONFIG_CCACHE is not set$/d' .config
+          echo 'CONFIG_CCACHE=y' >> .config
+
+          # Keep the official configuration as the starting point. Narrow only
           # the selected device profiles and build-all switches for RAX3000M.
           python3 - <<'PY'
           from pathlib import Path
