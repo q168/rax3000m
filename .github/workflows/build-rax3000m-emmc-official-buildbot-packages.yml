@@ -286,8 +286,16 @@ jobs:
           # other official package: extend this map only when intentionally requested.
           cat > package-replacements.json <<'JSON'
           {
+            "apk-mbedtls": ["apk-openssl"],
             "dnsmasq-full": ["dnsmasq"],
-            "wpad-mbedtls": ["wpad-basic-mbedtls"]
+            "libustream-mbedtls": ["libustream-openssl", "libustream-wolfssl"],
+            "wpad-mbedtls": [
+              "wpad-basic-mbedtls",
+              "wpad-openssl",
+              "wpad-wolfssl",
+              "wpad-basic-openssl",
+              "wpad-basic-wolfssl"
+            ]
           }
           JSON
 
