@@ -41,6 +41,9 @@ jobs:
           ref: 9b2171e9c4934faed2e074f9075c26686b55b505
           fetch-depth: 1
 
+      - name: Prepare cache directories
+        run: mkdir -p dl /home/runner/.cache/ccache
+
       - name: Restore OpenWrt download and compiler caches
         uses: actions/cache@v4
         with:
@@ -135,8 +138,6 @@ jobs:
           curl -fsSL "$OFFICIAL_BASE/config.buildinfo" -o config.buildinfo
           echo "$OFFICIAL_CONFIG_SHA256  config.buildinfo" | sha256sum -c -
           cp config.buildinfo .config
-
-          # Enable compiler caching; this changes build execution, not target ABI.
           sed -i '/^CONFIG_CCACHE=/d; /^# CONFIG_CCACHE is not set$/d' .config
           echo 'CONFIG_CCACHE=y' >> .config
 
@@ -240,8 +241,7 @@ jobs:
           PY
 
           make defconfig
-
-          # Verify the final Kconfig result, not just the pre-defconfig edits.
+          grep -q '^CONFIG_CCACHE=y, not just the pre-defconfig edits.
           python3 - <<'PY'
           from pathlib import Path
 
@@ -282,9 +282,6 @@ jobs:
                   + ", ".join(missing_packages)
               )
           print(f"Verified all {len(requested_packages)} requested packages are selected.")
-          if "CONFIG_CCACHE" not in enabled:
-              raise SystemExit("CCACHE was not enabled after defconfig")
-          print("Verified ccache is enabled.")
           disabled = {
               "CONFIG_ALL",
               "CONFIG_ALL_KMODS",
@@ -469,122 +466,7 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 30
-)
-          replacement = 'CONFIG_CCACHE=y'
-          found = False
-          updated = []
-          for line in lines:
-              if pattern.match(line):
-                  if not found:
-                      updated.append(replacement)
-                      found = True
-              else:
-                  updated.append(line)
-          if not found:
-              updated.append(replacement)
-          path.write_text('\\n'.join(updated) + '\\n')
-          PY
-
-          # Keep the official configuration as the starting point. Narrow only
-          # the selected device profiles and build-all switches for RAX3000M.
-          python3 - <<'PY'
-          from pathlib import Path
-          import re
-
-          config = Path(".config")
-          lines = config.read_text().splitlines()
-
-          def set_symbol(name, value):
-              global lines
-              pattern = re.compile(rf"^(?:CONFIG_{re.escape(name)}=.*|# CONFIG_{re.escape(name)} is not set)$")
-              replacement = f"CONFIG_{name}={value}" if value != "n" else f"# CONFIG_{name} is not set"
-              found = False
-              updated = []
-              for line in lines:
-                  if pattern.match(line):
-                      if not found:
-                          updated.append(replacement)
-                          found = True
-                  else:
-                      updated.append(line)
-              if not found:
-                  updated.append(replacement)
-              lines = updated
-
-          # Additional packages requested for the packages variant.
-          # Replace the default dnsmasq and minimal WPA implementation.
-          packages = [
-              "luci-i18n-base-zh-cn",
-              "dnsmasq-full",
-              "mesh11sd",
-              "wpad-mbedtls",
-              "luci-ssl",
-              "luci-app-commands",
-              "luci-i18n-commands-zh-cn",
-              "ip-full",
-              "kmod-nft-bridge",
-              "vxlan",
-              "luci-app-samba4",
-              "luci-i18n-samba4-zh-cn",
-              "luci-app-mwan3",
-              "luci-i18n-mwan3-zh-cn",
-              "luci-app-p910nd",
-              "luci-i18n-p910nd-zh-cn",
-              "cfdisk",
-              "kmod-tcp-bbr",
-              "kmod-usb-net-rndis",
-              "kmod-usb3",
-              "kmod-usb-printer",
-              "ntfs-3g",
-              "usbutils",
-              "kmod-usb-storage",
-              "kmod-usb-storage-uas",
-              "kmod-usb-storage-extras",
-              "blockd",
-              "block-mount",
-              "kmod-fs-btrfs",
-              "kmod-fs-exfat",
-              "kmod-fs-ext4",
-              "kmod-fs-f2fs",
-              "kmod-fs-vfat",
-              "exfat-mkfs",
-              "exfat-fsck",
-              "dosfstools",
-              "btrfs-progs",
-              "e2fsprogs",
-              "f2fsck",
-              "mkf2fs",
-          ]
-          for package in packages:
-              set_symbol("PACKAGE_" + package, "y")
-
-          # LuCI translation packages are controlled by the language option.
-          # zh_Hans generates the zh-cn translation package variants.
-          set_symbol("LUCI_LANG_zh_Hans", "y")
-
-          # dnsmasq-full and wpad-mbedtls replace the default variants.
-          set_symbol("PACKAGE_dnsmasq", "n")
-          set_symbol("PACKAGE_wpad-basic-mbedtls", "n")
-
-          # ALL selects both ALL_KMODS and ALL_NONSHARED. Disable all three
-          # explicitly so Kconfig cannot re-enable the broad package builds.
-          for symbol in ("ALL", "ALL_KMODS", "ALL_NONSHARED", "TARGET_ALL_PROFILES"):
-              set_symbol(symbol, "n")
-
-          # Keep RAX3000M; disable all other selected Filogic device profiles.
-          prefix = "CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_"
-          rax = prefix + "cmcc_rax3000m"
-          for line in list(lines):
-              match = re.match(r"^(CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_[A-Za-z0-9_-]+)=y$", line)
-              if match and match.group(1) != rax:
-                  set_symbol(match.group(1).removeprefix("CONFIG_"), "n")
-
-          set_symbol("TARGET_DEVICE_mediatek_filogic_DEVICE_cmcc_rax3000m", "y")
-          config.write_text("\n".join(lines) + "\n")
-          print("Prepared official config for RAX3000M only.")
-          PY
-
-          make defconfig
+ .config || { echo 'CONFIG_CCACHE did not survive defconfig'; exit 1; }
 
           # Verify the final Kconfig result, not just the pre-defconfig edits.
           python3 - <<'PY'
