@@ -1,10 +1,10 @@
-name: Build RAX3000M eMMC - OpenWrt 25.12.7 Official ABI
+name: Build RAX3000M eMMC - OpenWrt 25.12.7 Official ABI (cached)
 
 on:
   workflow_dispatch:
   push:
     branches:
-      - rax3000m-25.12.7-official
+      - optimize/rax3000m-official-abi-cache
     paths:
       - ".github/workflows/build-rax3000m-emmc-official.yml"
 
@@ -12,12 +12,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: rax3000m-25.12.7-official-${{ github.ref }}
+  group: rax3000m-25.12.7-official-abi-cache-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   build:
-    name: Official 25.12.7 config + RAX3000M thermal-trip adjustment
+    name: Official 25.12.7 config + ABI-safe cache
     runs-on: ubuntu-24.04
     timeout-minutes: 360
 
@@ -28,6 +28,10 @@ jobs:
       OFFICIAL_FEEDS_SHA256: 4b47151d04dfea98dcd5419f23804d686f2a4c2ed25983df9d736e50ebc97e77
       OFFICIAL_KERNEL_ABI: d8fec27422a1f85c9ef6749beff86102
       OFFICIAL_KERNEL_VERSION: 6.12.122-1
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_COMPILERCHECK: content
+      CCACHE_MAXSIZE: 5G
 
     steps:
       - name: Checkout the exact official OpenWrt 25.12.7 source commit
@@ -44,6 +48,24 @@ jobs:
           actual="$(git rev-parse HEAD)"
           test "$actual" = "$OPENWRT_COMMIT"
           echo "Official OpenWrt source commit: $actual"
+
+      # Cache keys are unique per run so updated cache contents can be saved.
+      # Restore prefixes allow reuse across runs on this branch.
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: .ccache
+          key: ${{ runner.os }}-rax3000m-ccache-${{ env.OPENWRT_COMMIT }}-${{ github.run_id }}
+          restore-keys: |
+            ${{ runner.os }}-rax3000m-ccache-${{ env.OPENWRT_COMMIT }}-
+
+      - name: Restore OpenWrt source download cache
+        uses: actions/cache@v4
+        with:
+          path: dl
+          key: ${{ runner.os }}-rax3000m-dl-${{ env.OPENWRT_COMMIT }}-${{ github.run_id }}
+          restore-keys: |
+            ${{ runner.os }}-rax3000m-dl-${{ env.OPENWRT_COMMIT }}-
 
       - name: Free disk space
         run: |
@@ -62,6 +84,15 @@ jobs:
             ecj fastjar java-propose-classpath xsltproc
           sudo apt-get clean
           sudo rm -rf /var/lib/apt/lists/*
+
+      - name: Configure and initialize ccache
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$CCACHE_DIR"
+          ccache --set-config=max_size="$CCACHE_MAXSIZE"
+          ccache --zero-stats
+          ccache --show-config
 
       - name: Load the exact official 25.12.7 feeds
         shell: bash
@@ -82,7 +113,7 @@ jobs:
           cp config.buildinfo .config
           make defconfig
 
-          # Do not add custom packages or replace the official target config.
+          # Keep all official target/profile/module selections unchanged.
           for option in \
             'CONFIG_TARGET_mediatek=y' \
             'CONFIG_TARGET_mediatek_filogic=y' \
@@ -97,8 +128,14 @@ jobs:
             }
           done
 
-          echo "Official 25.12.7 Filogic configuration loaded and verified."
-          grep -E '^CONFIG_(TARGET_mediatek|TARGET_mediatek_filogic|TARGET_MULTI_PROFILE|TARGET_DEVICE_mediatek_filogic_DEVICE_cmcc_rax3000m|ALL_KMODS|ALL_NONSHARED|TARGET_ALL_PROFILES)=' .config
+          # ccache is a compiler wrapper/cache setting; it does not replace
+          # target, kernel, package, feed, or module selections.
+          ./scripts/config --enable CCACHE
+          make defconfig
+          grep -Fxq 'CONFIG_CCACHE=y' .config
+
+          echo "Official target configuration verified; compiler cache enabled."
+          grep -E '^CONFIG_(TARGET_mediatek|TARGET_mediatek_filogic|TARGET_MULTI_PROFILE|TARGET_DEVICE_mediatek_filogic_DEVICE_cmcc_rax3000m|ALL_KMODS|ALL_NONSHARED|TARGET_ALL_PROFILES|CCACHE)=' .config
 
       - name: Remove only the 120C Hot and 125C Critical thermal trips
         shell: bash
@@ -130,13 +167,11 @@ jobs:
               ),
           }
 
-          # Refuse to proceed if the upstream patch layout has changed.
           for name, block in blocks.items():
               count = text.count(block)
               if count != 1:
                   raise SystemExit(f"{name}: expected exactly one block, found {count}")
 
-          # Remove only those added DTS blocks and keep unified-diff hunk counts valid.
           for name, block in blocks.items():
               pos = text.find(block)
               hunk_start = text.rfind("@@ ", 0, pos)
@@ -181,13 +216,29 @@ jobs:
           print("Removed only Hot 120C and Critical 125C. Active 60/85/115C trips remain.")
           PY
 
-      - name: Download sources
+      - name: Download sources (reuse dl cache)
+        shell: bash
         run: |
+          set -euo pipefail
+          start=$SECONDS
           make download -j"$(nproc)" V=s
+          echo "DOWNLOAD_SECONDS=$((SECONDS-start))"
 
       - name: Build with the official target configuration
+        shell: bash
         run: |
+          set -euo pipefail
+          start=$SECONDS
           make -j"$(nproc)" V=s
+          echo "BUILD_SECONDS=$((SECONDS-start))"
+
+      - name: Report ccache statistics
+        if: always()
+        shell: bash
+        run: |
+          if command -v ccache >/dev/null 2>&1; then
+            ccache --show-stats || true
+          fi
 
       - name: Verify the official kernel ABI and RAX3000M images
         shell: bash
@@ -245,7 +296,7 @@ jobs:
       - name: Upload RAX3000M official-compatible artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: rax3000m-25.12.7-official-abi-${{ github.run_number }}
+          name: rax3000m-25.12.7-official-abi-cached-${{ github.run_number }}
           path: |
             bin/targets/mediatek/filogic/*cmcc_rax3000m*
             bin/targets/mediatek/filogic/rax3000m-official-artifacts.sha256
