@@ -225,7 +225,7 @@ jobs:
           odhcp6c
           odhcpd-ipv6only
           ppp
-          ppp-pppoe
+          ppp-mod-pppoe
           procd-ujail
           uboot-envtools
           uci
