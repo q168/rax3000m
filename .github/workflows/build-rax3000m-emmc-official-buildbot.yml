@@ -126,9 +126,9 @@ jobs:
           from pathlib import Path
 
           raw = Path("config.buildinfo.raw").read_bytes()
-          normalized = raw.replace(b"\\r\\n", b"\\n").replace(b"\\r", b"\\n")
-          if not normalized.endswith(b"\\n"):
-              normalized += b"\\n"
+          normalized = raw.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+          if not normalized.endswith(b"\n"):
+              normalized += b"\n"
           lines = normalized.decode("utf-8").splitlines()
           if len(lines) < 400:
               raise SystemExit(f"Official config unexpectedly has only {len(lines)} lines after normalization")
@@ -173,16 +173,16 @@ jobs:
           print(f"Verified {len(expected)} explicit official config settings.")
           PY
 
-          for option in \\
-            "CONFIG_TARGET_mediatek=y" \\
-            "CONFIG_TARGET_mediatek_filogic=y" \\
-            "CONFIG_TARGET_MULTI_PROFILE=y" \\
-            "CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_cmcc_rax3000m=y" \\
-            "CONFIG_ALL_KMODS=y" \\
-            "CONFIG_ALL_NONSHARED=y" \\
-            "CONFIG_BUILDBOT=y" \\
-            "CONFIG_TARGET_PER_DEVICE_ROOTFS=y" \\
-            "CONFIG_REPRODUCIBLE_DEBUG_INFO=y" \\
+          for option in \
+            "CONFIG_TARGET_mediatek=y" \
+            "CONFIG_TARGET_mediatek_filogic=y" \
+            "CONFIG_TARGET_MULTI_PROFILE=y" \
+            "CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_cmcc_rax3000m=y" \
+            "CONFIG_ALL_KMODS=y" \
+            "CONFIG_ALL_NONSHARED=y" \
+            "CONFIG_BUILDBOT=y" \
+            "CONFIG_TARGET_PER_DEVICE_ROOTFS=y" \
+            "CONFIG_REPRODUCIBLE_DEBUG_INFO=y" \
             "CONFIG_TARGET_ALL_PROFILES=y"; do
             grep -Fxq "$option" .config || {
               echo "Missing official config option: $option" >&2
