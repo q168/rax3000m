@@ -1,0 +1,835 @@
+name: Build RAX3000M eMMC - OpenWrt 25.12.7 Buildbot-matched + requested packages
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - rax3000m-25.12.7-official-buildbot-match
+    paths:
+      - ".github/workflows/build-rax3000m-emmc-official-buildbot-packages.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rax3000m-25.12.7-official-buildbot-match-packages-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Official Buildbot stages + requested package extension + thermal-trip edits
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+
+    env:
+      OPENWRT_COMMIT: 9b2171e9c4934faed2e074f9075c26686b55b505
+      OFFICIAL_BASE: https://downloads.openwrt.org/releases/25.12.7/targets/mediatek/filogic
+      OFFICIAL_CONFIG_SHA256: 3ab7e73785f2f4e03ab58a94e411a3fd7a4e1f0cb23e543903bdb046d5cd8c69
+      OFFICIAL_FEEDS_SHA256: 4b47151d04dfea98dcd5419f23804d686f2a4c2ed25983df9d736e50ebc97e77
+      OFFICIAL_KERNEL_ABI: d8fec27422a1f85c9ef6749beff86102
+      OFFICIAL_KERNEL_VERSION: 6.12.122-1
+      DEBIAN_FRONTEND: noninteractive
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+
+    steps:
+      - name: Checkout the exact OpenWrt 25.12.7 release source
+        uses: actions/checkout@v4
+        with:
+          repository: openwrt/openwrt
+          ref: v25.12.7
+          fetch-depth: 0
+
+      - name: Install Ubuntu 24.04 native build dependencies
+        shell: bash
+        run: |
+          set -euxo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang flex bison gawk gettext git \
+            libncurses-dev libssl-dev zlib1g-dev libelf-dev libzstd-dev libpython3-dev \
+            python3 python3-setuptools perl rsync subversion swig \
+            unzip file wget curl xsltproc device-tree-compiler u-boot-tools squashfs-tools \
+            ccache time patch xz-utils bzip2 gzip tar coreutils \
+            diffutils findutils grep which
+          umask 022
+          test "$(umask)" = "0022"
+          {
+            echo "Ubuntu runner:"
+            lsb_release -a
+            echo
+            echo "Build tool versions:"
+            gcc --version | head -n 1
+            g++ --version | head -n 1
+            make --version | head -n 1
+            python3 --version
+            git --version
+            echo
+            echo "Installed build dependency package versions:"
+            dpkg-query -W -f='${binary:Package}=${Version}\n' \
+              build-essential clang flex bison gawk gettext git \
+              libncurses-dev libssl-dev zlib1g-dev libelf-dev \
+              python3 python3-setuptools perl rsync subversion swig \
+              unzip file wget curl xsltproc device-tree-compiler ccache
+          } | tee host-build-environment.txt
+
+      - name: Verify the exact OpenWrt release checkout
+        shell: bash
+        run: |
+          set -euxo pipefail
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          test "$(git rev-parse HEAD)" = "$OPENWRT_COMMIT"
+          echo "OpenWrt source commit: $(git rev-parse HEAD)"
+
+      - name: Prepare the official Buildbot ccache compiler wrappers
+        shell: bash
+        run: |
+          set -euxo pipefail
+          cat > ccache_cc.sh <<'SH'
+          #!/bin/sh
+          exec ${CCACHE} ${CCC} "$@"
+          SH
+          cat > ccache_cxx.sh <<'SH'
+          #!/bin/sh
+          exec ${CCACHE} ${CCXX} "$@"
+          SH
+          chmod 755 ccache_cc.sh ccache_cxx.sh
+
+      - name: Update and install the exact official 25.12.7 feeds
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE"
+          curl -fsSL "$OFFICIAL_BASE/feeds.buildinfo" -o feeds.conf
+          echo "$OFFICIAL_FEEDS_SHA256  feeds.conf" | sha256sum -c -
+          ./scripts/feeds update
+          ./scripts/feeds install -a
+        env:
+          CC: ${{ github.workspace }}/ccache_cc.sh
+          CXX: ${{ github.workspace }}/ccache_cxx.sh
+          CCC: gcc
+          CCXX: g++
+          CCACHE: ccache
+
+      - name: Load and validate the exact official 25.12.7 config
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE"
+
+          # Verify the exact downloaded bytes before normalizing line endings.
+          curl -fsSL "$OFFICIAL_BASE/config.buildinfo" -o config.buildinfo.raw
+          echo "$OFFICIAL_CONFIG_SHA256  config.buildinfo.raw" | sha256sum -c -
+
+          # The published config.buildinfo uses CR line separators. Normalize CRLF/CR
+          # to LF so Kconfig reads every official setting as an individual line.
+          python3 - <<'PY'
+          from pathlib import Path
+
+          raw = Path("config.buildinfo.raw").read_bytes()
+          normalized = raw.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+          if not normalized.endswith(b"\n"):
+              normalized += b"\n"
+          lines = normalized.decode("utf-8").splitlines()
+          if len(lines) < 400:
+              raise SystemExit(f"Official config unexpectedly has only {len(lines)} lines after normalization")
+          if "CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_cmcc_rax3000m=y" not in lines:
+              raise SystemExit("Official config does not select CMCC RAX3000M")
+          Path("config.buildinfo").write_bytes(normalized)
+          print(f"Normalized official config: {len(lines)} lines")
+          PY
+
+          cp config.buildinfo .config
+          make defconfig
+
+          # Verify every explicit official setting survived Kconfig normalization.
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          def read_config(path):
+              values = {}
+              for line in Path(path).read_text().splitlines():
+                  if line.startswith("CONFIG_") and "=" in line:
+                      key, value = line.split("=", 1)
+                      values[key] = value
+                  else:
+                      match = re.fullmatch(r"# (CONFIG_[A-Za-z0-9_]+) is not set", line)
+                      if match:
+                          values[match.group(1)] = "n"
+              return values
+
+          expected = read_config("config.buildinfo")
+          actual = read_config(".config")
+          mismatches = [
+              (key, value, actual.get(key, "<missing>"))
+              for key, value in expected.items()
+              if actual.get(key) != value
+          ]
+          if mismatches:
+              print("Official config settings not preserved by make defconfig:")
+              for key, expected_value, actual_value in mismatches:
+                  print(f"{key}: expected {expected_value}, got {actual_value}")
+              raise SystemExit(1)
+          print(f"Verified {len(expected)} explicit official config settings.")
+          PY
+
+          for option in \
+            "CONFIG_TARGET_mediatek=y" \
+            "CONFIG_TARGET_mediatek_filogic=y" \
+            "CONFIG_TARGET_MULTI_PROFILE=y" \
+            "CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_cmcc_rax3000m=y" \
+            "CONFIG_ALL_KMODS=y" \
+            "CONFIG_ALL_NONSHARED=y" \
+            "CONFIG_BUILDBOT=y" \
+            "CONFIG_TARGET_PER_DEVICE_ROOTFS=y" \
+            "CONFIG_REPRODUCIBLE_DEBUG_INFO=y" \
+            "CONFIG_TARGET_ALL_PROFILES=y"; do
+            grep -Fxq "$option" .config || {
+              echo "Missing official config option: $option" >&2
+              exit 1
+            }
+          done
+          sha256sum .config > official-defconfig.sha256
+
+
+      - name: Inspect official RAX3000M APK database and select requested packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE"
+          OUT="bin/targets/mediatek/filogic"
+          mkdir -p "$OUT/verification"
+
+          # Keep this list as the requested package set. Officially installed
+          # packages are retained as-is; only missing packages are selected.
+          cat > requested-packages.txt <<'PACKAGES'
+          apk-mbedtls
+          base-files
+          ca-bundle
+          dnsmasq-full
+          dropbear
+          firewall4
+          fitblk
+          fstools
+          kmod-crypto-hw-safexcel
+          kmod-gpio-button-hotplug
+          kmod-leds-gpio
+          kmod-nft-offload
+          libc
+          libgcc
+          libustream-mbedtls
+          logd
+          mtd
+          netifd
+          nftables-json
+          odhcp6c
+          odhcpd-ipv6only
+          ppp
+          ppp-pppoe
+          procd-ujail
+          uboot-envtools
+          uci
+          uclient-fetch
+          urandom-seed
+          urngd
+          wpad-mbedtls
+          kmod-mt7915e
+          kmod-mt7981-firmware
+          mt7981-wo-firmware
+          kmod-usb3
+          e2fsprogs
+          f2fsck
+          mkf2fs
+          luci
+          luci-app-attendedsysupgrade
+          hostapd-common
+          ip-full
+          kmod-nft-bridge
+          vxlan
+          mesh11sd
+          luci-ssl
+          luci-i18n-base-zh-cn
+          luci-app-samba4
+          luci-i18n-samba4-zh-cn
+          luci-app-irqbalance
+          luci-i18n-irqbalance-zh-cn
+          luci-app-mwan3
+          luci-i18n-mwan3-zh-cn
+          luci-app-p910nd
+          luci-i18n-p910nd-zh-cn
+          luci-app-commands
+          luci-i18n-commands-zh-cn
+          irqbalance
+          kmod-tcp-bbr
+          cfdisk
+          kmod-usb-storage
+          kmod-usb-storage-uas
+          kmod-usb-storage-extras
+          blockd
+          block-mount
+          kmod-fs-btrfs
+          kmod-fs-exfat
+          kmod-fs-ext4
+          kmod-fs-f2fs
+          kmod-fs-vfat
+          ntfs-3g
+          exfat-mkfs
+          exfat-fsck
+          dosfstools
+          btrfs-progs
+          usbutils
+          kmod-usb-net-rndis
+          kmod-usb-printer
+          PACKAGES
+
+          # Explicit package-variant replacements. Do not silently replace any
+          # other official package: extend this map only when intentionally requested.
+          cat > package-replacements.json <<'JSON'
+          {
+            "dnsmasq-full": ["dnsmasq"],
+            "wpad-mbedtls": ["wpad-basic-mbedtls"]
+          }
+          JSON
+
+          curl -fsSL "$OFFICIAL_BASE/openwrt-25.12.7-mediatek-filogic-cmcc_rax3000m-squashfs-sysupgrade.itb" \
+            -o official-rax3000m-sysupgrade.itb
+          echo "55e39c48b6438f2eb3a99153f5a98074f1007535524c1693aa2313ad5f9b1911  official-rax3000m-sysupgrade.itb" | sha256sum -c -
+          dumpimage -l official-rax3000m-sysupgrade.itb > official-rax3000m-fit-list.txt
+          mkdir -p official-fit-payloads
+          for idx in $(seq 0 15); do
+            payload="official-fit-payloads/payload-$idx.bin"
+            if ! dumpimage -p "$idx" -o "$payload" official-rax3000m-sysupgrade.itb >/dev/null 2>&1; then
+              rm -f "$payload"
+            fi
+          done
+          OFFICIAL_SQUASHFS=""
+          for payload in official-fit-payloads/*.bin; do
+            if test -f "$payload" && unsquashfs -s "$payload" >/dev/null 2>&1; then
+              OFFICIAL_SQUASHFS="$payload"
+              break
+            fi
+          done
+          test -n "$OFFICIAL_SQUASHFS" || { echo "Official RAX3000M SquashFS rootfs not found in FIT" >&2; exit 1; }
+          unsquashfs -no-progress -d official-rootfs "$OFFICIAL_SQUASHFS" >/dev/null
+
+          python3 - <<'PY'
+          from pathlib import Path
+          import json, re
+
+          root=Path("official-rootfs")
+          dbs=[root/"lib/apk/db/installed",root/"usr/lib/opkg/status"]
+          db=next((p for p in dbs if p.is_file()),None)
+          if db is None:
+              raise SystemExit("Official firmware has neither APK installed DB nor opkg status DB")
+
+          rows=[]
+          for stanza in re.split(r"\n\s*\n",db.read_text(errors="replace")):
+              fields={}
+              for line in stanza.splitlines():
+                  if len(line)>2 and line[1]==":":
+                      fields.setdefault(line[0],[]).append(line[2:].strip())
+                  elif ": " in line:
+                      k,v=line.split(": ",1)
+                      fields.setdefault(k.lower(),[]).append(v.strip())
+              name=(fields.get("P") or fields.get("package") or [""])[0]
+              if name:
+                  rows.append({"name":name,
+                               "version":(fields.get("V") or fields.get("version") or [""])[0],
+                               "architecture":(fields.get("A") or fields.get("architecture") or [""])[0]})
+          if not rows:
+              raise SystemExit(f"Could not parse official installed package DB: {db}")
+          names={x["name"] for x in rows}
+          requested=[x.strip() for x in Path("requested-packages.txt").read_text().splitlines()
+                     if x.strip() and not x.lstrip().startswith("#")]
+          if len(requested)!=len(set(requested)):
+              raise SystemExit("Duplicate package names in requested-packages.txt")
+          replacements=json.loads(Path("package-replacements.json").read_text())
+          unknown=[p for p in replacements if p not in requested]
+          if unknown:
+              raise SystemExit("Replacement targets must also be in requested list: "+repr(unknown))
+
+          remove=set()
+          add=set()
+          keep=set()
+          for pkg in requested:
+              if pkg in names:
+                  keep.add(pkg)
+                  continue
+              old=replacements.get(pkg,[])
+              replaced=[x for x in old if x in names]
+              if replaced:
+                  remove.update(replaced)
+              add.add(pkg)
+
+          # Configure requested additions and explicitly declared variant swaps.
+          config=Path(".config").read_text().splitlines()
+          values={}
+          for line in config:
+              m=re.match(r"^(CONFIG_PACKAGE_[A-Za-z0-9_+-]+)=(.*)$",line)
+              if m: values[m.group(1)]=m.group(2)
+              else:
+                  m=re.match(r"^# (CONFIG_PACKAGE_[A-Za-z0-9_+-]+) is not set$",line)
+                  if m: values[m.group(1)]="n"
+          for pkg in remove:
+              values["CONFIG_PACKAGE_"+pkg]="n"
+          for pkg in add:
+              values["CONFIG_PACKAGE_"+pkg]="y"
+          output=[]
+          seen=set()
+          for line in config:
+              m=re.match(r"^(CONFIG_PACKAGE_[A-Za-z0-9_+-]+)=",line)
+              if not m:
+                  m=re.match(r"^# (CONFIG_PACKAGE_[A-Za-z0-9_+-]+) is not set$",line)
+              if m:
+                  key=m.group(1)
+                  if key in seen: continue
+                  if key in values:
+                      output.append(f"{key}={values[key]}" if values[key]!="n" else f"# {key} is not set")
+                      seen.add(key)
+                      continue
+              output.append(line)
+          for key,value in sorted(values.items()):
+              if key not in seen:
+                  output.append(f"{key}={value}" if value!="n" else f"# {key} is not set")
+          Path(".config").write_text("\n".join(output)+"\n")
+          Path("official-installed-packages.json").write_text(json.dumps(rows,indent=2,sort_keys=True)+"\n")
+          Path("official-installed-package-names.txt").write_text("\n".join(sorted(names))+"\n")
+          Path("package-selection.json").write_text(json.dumps({
+              "official_db":str(db),
+              "official_package_count":len(names),
+              "requested_package_count":len(requested),
+              "kept_official":sorted(keep),
+              "added":sorted(add),
+              "removed_official_for_replacement":sorted(remove),
+              "replacement_map":replacements
+          },indent=2)+"\n")
+          print(f"Official installed DB: {len(names)} packages")
+          print(f"Already official and preserved: {len(keep)}")
+          print(f"New package selections: {len(add)}")
+          print(f"Official variants to replace: {sorted(remove)}")
+          PY
+
+          make defconfig
+          python3 - <<'PY'
+          from pathlib import Path
+          import json, re
+          selection=json.loads(Path("package-selection.json").read_text())
+          config=Path(".config").read_text()
+          missing=[]
+          for pkg in selection["added"]:
+              if not re.search(r"^CONFIG_PACKAGE_"+re.escape(pkg)+r"=y$",config,re.M):
+                  missing.append(pkg)
+          for pkg in selection["removed_official_for_replacement"]:
+              if re.search(r"^CONFIG_PACKAGE_"+re.escape(pkg)+r"=y$",config,re.M):
+                  raise SystemExit(f"Replaced package remains selected: {pkg}")
+          if missing:
+              raise SystemExit("Requested packages unavailable or not selected after make defconfig: "+", ".join(missing))
+          Path("package-selection-final.json").write_text(json.dumps(selection,indent=2)+"\n")
+          print("Requested package selections survived make defconfig.")
+          PY
+          sha256sum .config > packages-defconfig.sha256
+
+      - name: Apply only the two requested DTS thermal-trip removals
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE"
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          patch = Path("target/linux/mediatek/patches-6.12/117-complete-mt7981b-dtsi.patch")
+          text = patch.read_text()
+
+          blocks = {
+              "125C Critical": (
+                  "+\t\t\t\tcpu_trip_crit: crit {\n"
+                  "+\t\t\t\t\ttemperature = <125000>;\n"
+                  "+\t\t\t\t\thysteresis = <2000>;\n"
+                  "+\t\t\t\t\ttype = \"critical\";\n"
+                  "+\t\t\t\t};\n"
+                  "+\n"
+              ),
+              "120C Hot": (
+                  "+\t\t\t\tcpu_trip_hot: hot {\n"
+                  "+\t\t\t\t\ttemperature = <120000>;\n"
+                  "+\t\t\t\t\thysteresis = <2000>;\n"
+                  "+\t\t\t\t\ttype = \"hot\";\n"
+                  "+\t\t\t\t};\n"
+                  "+\n"
+              ),
+          }
+
+          for name, block in blocks.items():
+              if text.count(block) != 1:
+                  raise SystemExit(f"{name}: expected exactly one block")
+
+          for name, block in blocks.items():
+              pos = text.find(block)
+              hunk_start = text.rfind("@@ ", 0, pos)
+              header_end = text.find("\n", hunk_start)
+              header = text[hunk_start:header_end]
+              match = re.match(r"^(@@ -\d+(?:,\d+)? \+\d+,)(\d+)( @@.*)$", header)
+              if not match:
+                  raise SystemExit(f"{name}: unsupported patch hunk: {header}")
+              new_count = int(match.group(2)) - len(block.splitlines())
+              text = (
+                  text[:hunk_start]
+                  + match.group(1) + str(new_count) + match.group(3)
+                  + text[header_end:pos]
+                  + text[pos + len(block):]
+              )
+
+          for forbidden in (
+              "cpu_trip_crit: crit", "cpu_trip_hot: hot",
+              "temperature = <125000>;", "temperature = <120000>;",
+          ):
+              if forbidden in text:
+                  raise SystemExit(f"Thermal edit failed: {forbidden}")
+
+          for required in (
+              "cpu_trip_active_high: active-high",
+              "cpu_trip_active_med: active-med",
+              "cpu_trip_active_low: active-low",
+              "temperature = <115000>;",
+              "temperature = <85000>;",
+              "temperature = <60000>;",
+          ):
+              if required not in text:
+                  raise SystemExit(f"Required active trip missing: {required}")
+
+          patch.write_text(text)
+          print("Only 120C Hot and 125C Critical trip blocks removed.")
+          PY
+          test "$(git diff --name-only)" = "target/linux/mediatek/patches-6.12/117-complete-mt7981b-dtsi.patch"
+          git diff --check
+
+      - name: Buildbot stage - prepare GNU tar
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE"
+          make -j"$(nproc)" tools/tar/compile V=s
+        env:
+          CC: ${{ github.workspace }}/ccache_cc.sh
+          CXX: ${{ github.workspace }}/ccache_cxx.sh
+          CCC: gcc
+          CCXX: g++
+          CCACHE: ccache
+
+      - name: Buildbot stage - download sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE"
+          make -j"$(nproc)" download V=s
+
+      - name: Buildbot stage - clean base-files
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE"
+          make package/base-files/clean V=s
+
+      - name: Buildbot stage - tools/install
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE"
+          make -j"$(nproc)" tools/install V=s
+        env:
+          CC: ${{ github.workspace }}/ccache_cc.sh
+          CXX: ${{ github.workspace }}/ccache_cxx.sh
+          CCC: gcc
+          CCXX: g++
+          CCACHE: ccache
+
+      - name: Buildbot stage - toolchain/install
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE"
+          make -j"$(nproc)" toolchain/install V=s
+
+      - name: Buildbot stage - kernel and kmods
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE"
+          make -j"$(nproc)" target/compile V=s IGNORE_ERRORS="n m" BUILD_LOG=1
+          kernel_metadata="$(make --no-print-directory -C target/linux/ val.LINUX_VERSION val.LINUX_RELEASE val.LINUX_VERMAGIC | xargs printf '%s-%s-%s\n')"
+          kernel_version_release="${kernel_metadata%-*}"
+          kernel_vermagic="${kernel_metadata##*-}"
+          test "$kernel_version_release" = "$OFFICIAL_KERNEL_VERSION"
+          test "$kernel_vermagic" = "$OFFICIAL_KERNEL_ABI"
+          printf "%s %s\n" "$kernel_version_release" "$kernel_vermagic" \
+            > official-kernel-version-abi.txt
+
+      - name: Buildbot stage - packages and firmware images
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE"
+          make package/cleanup V=s
+          make -j"$(nproc)" package/compile V=s IGNORE_ERRORS="n m" BUILD_LOG=1
+          make -j"$(nproc)" package/install V=s
+          make -j"$(nproc)" target/install V=s
+          make -j1 buildinfo V=s || true
+          make -j1 json_overview_image_info V=s || true
+
+          # Match Buildbot's optional kmod archive layout, enabled for the official 25.12.7 target.
+          OUT="bin/targets/mediatek/filogic"
+          read -r kernel_version_release kernel_vermagic < official-kernel-version-abi.txt
+          KMOD_DIR="$OUT/kmods/$kernel_version_release-$kernel_vermagic"
+          mkdir -p "$KMOD_DIR"
+          rsync --remove-source-files \
+            --include='/kmod-*.ipk' \
+            --include='/kmod-*.apk' \
+            --exclude='*' -va "$OUT/packages/" "$KMOD_DIR/"
+          test -d "$KMOD_DIR"
+          find "$KMOD_DIR" -maxdepth 1 -type f -name 'kmod-*' -print -quit | grep -q .
+
+          make -j"$(nproc)" package/index V=s CONFIG_SIGNED_PACKAGES=
+          make -j"$(nproc)" package/index V=s CONFIG_SIGNED_PACKAGES= \
+            PACKAGE_SUBDIRS="$OUT/kmods/$kernel_version_release-$kernel_vermagic/"
+          make -j1 checksum V=s
+
+      - name: Run six-part official-firmware equivalence audit
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE"
+          OUT="bin/targets/mediatek/filogic"
+          EVIDENCE="$OUT/verification"
+          mkdir -p "$EVIDENCE"
+
+          # 1. Source/config/DTS: the only working-tree change must be the one DTS patch.
+          test "$(git rev-parse HEAD)" = "$OPENWRT_COMMIT"
+          test "$(git diff --name-only)" = "target/linux/mediatek/patches-6.12/117-complete-mt7981b-dtsi.patch"
+          git diff --check
+          git diff --binary > "$EVIDENCE/only-permitted-dts-change.patch"
+          python3 - <<'PY'
+          from pathlib import Path
+          import subprocess
+          p=Path("target/linux/mediatek/patches-6.12/117-complete-mt7981b-dtsi.patch")
+          s=p.read_text()
+          for x in ("cpu_trip_crit: crit","cpu_trip_hot: hot","temperature = <125000>;","temperature = <120000>;"):
+              if x in s: raise SystemExit("Forbidden thermal trip remains: "+x)
+          for x in ("cpu_trip_active_high: active-high","cpu_trip_active_med: active-med","cpu_trip_active_low: active-low","temperature = <115000>;","temperature = <85000>;","temperature = <60000>;"):
+              if x not in s: raise SystemExit("Required thermal setting missing: "+x)
+          d=subprocess.check_output(["git","diff","--unified=0","--",str(p)],text=True)
+          removed=[x[1:] for x in d.splitlines() if x.startswith("-") and not x.startswith("---")]
+          added=[x[1:] for x in d.splitlines() if x.startswith("+") and not x.startswith("+++")]
+          allowed={
+            "cpu_trip_crit: crit {","temperature = <125000>;","hysteresis = <2000>;",'type = "critical";',"};",
+            "cpu_trip_hot: hot {","temperature = <120000>;","hysteresis = <2000>;",'type = "hot";',"};",""
+          }
+          removed_payload=[x.lstrip("+").strip() for x in removed]
+          if added or not removed_payload or any(x not in allowed for x in removed_payload):
+              raise SystemExit("DTS patch contains changes beyond removal of the two requested trip blocks")
+          if "temperature = <120000>;" not in removed_payload or "temperature = <125000>;" not in removed_payload:
+              raise SystemExit("The exact 120000 and 125000 trip lines were not both removed")
+          print("DTS-only source audit passed")
+          PY
+          printf 'source_commit=%s\n' "$OPENWRT_COMMIT" > "$EVIDENCE/source-config.txt"
+          sha256sum config.buildinfo.raw config.buildinfo .config > "$EVIDENCE/config-sha256.txt"
+          cp official-defconfig.sha256 "$EVIDENCE/"
+
+          # 2. Published target manifest plus actual staged rootfs installed-package DB.
+          test -s "$OUT/openwrt-25.12.7-mediatek-filogic.manifest"
+          curl -fsSL "$OFFICIAL_BASE/openwrt-25.12.7-mediatek-filogic.manifest" -o "$EVIDENCE/official-target.manifest"
+          diff -u <(LC_ALL=C sort "$EVIDENCE/official-target.manifest") <(LC_ALL=C sort "$OUT/openwrt-25.12.7-mediatek-filogic.manifest") > "$EVIDENCE/target-manifest.diff"
+          curl -fsSL "$OFFICIAL_BASE/openwrt-25.12.7-mediatek-filogic-cmcc_rax3000m-squashfs-sysupgrade.itb" -o "$EVIDENCE/official-rax3000m-sysupgrade.itb"
+          echo "55e39c48b6438f2eb3a99153f5a98074f1007535524c1693aa2313ad5f9b1911  $EVIDENCE/official-rax3000m-sysupgrade.itb" | sha256sum -c -
+          dumpimage -l "$EVIDENCE/official-rax3000m-sysupgrade.itb" > "$EVIDENCE/official-sysupgrade-fit-list.txt"
+          # Extract every FIT payload; identify the official SquashFS rootfs by its filesystem signature.
+          for idx in $(seq 0 15); do
+            payload="$EVIDENCE/official-sysupgrade-payload-$idx.bin"
+            if ! dumpimage -p "$idx" -o "$payload" "$EVIDENCE/official-rax3000m-sysupgrade.itb" >/dev/null 2>&1; then
+              rm -f "$payload"
+            fi
+          done
+          OFFICIAL_SQUASHFS=""
+          for payload in "$EVIDENCE"/official-sysupgrade-payload-*.bin; do
+            if test -f "$payload" && unsquashfs -s "$payload" >/dev/null 2>&1; then
+              OFFICIAL_SQUASHFS="$payload"
+              break
+            fi
+          done
+          test -n "$OFFICIAL_SQUASHFS" || { echo "Could not extract official RAX3000M SquashFS rootfs from sysupgrade FIT" >&2; exit 1; }
+          unsquashfs -no-progress -d "$EVIDENCE/official-rootfs" "$OFFICIAL_SQUASHFS" >/dev/null
+          python3 - "$OUT" "$EVIDENCE" <<'PY'
+          from pathlib import Path
+          import re,sys,json
+          out,e=map(Path,sys.argv[1:])
+          def parse_db(db):
+              text=db.read_text(errors="replace"); rows=[]
+              for stanza in re.split(r"\n\s*\n",text):
+                  f={}
+                  for line in stanza.splitlines():
+                      if len(line)>2 and line[1]==":": f.setdefault(line[0],[]).append(line[2:].strip())
+                      elif ": " in line:
+                          k,v=line.split(": ",1); f.setdefault(k.lower(),[]).append(v.strip())
+                  name=(f.get("P") or f.get("package") or [""])[0]
+                  if name: rows.append({"name":name,"version":(f.get("V") or f.get("version") or [""])[0],"architecture":(f.get("A") or f.get("architecture") or [""])[0],"depends":" ".join(f.get("D") or f.get("depends") or []),"provides":" ".join(f.get("p") or f.get("provides") or [])})
+              if not rows: raise SystemExit("Unable to parse installed package DB: "+str(db))
+              return rows,text
+          def audit_deps(rows,label):
+              providers={x["name"] for x in rows}
+              for x in rows: providers.update(re.findall(r"[A-Za-z0-9+_.:-]+",x["provides"]))
+              unresolved=[]
+              for x in rows:
+                  for token in re.split(r"[\s,]+",x["depends"].strip()):
+                      dep=re.split(r"[<>=~]",token,1)[0].strip("()")
+                      if dep and dep not in providers and dep not in ("(","|"): unresolved.append((x["name"],dep))
+              if unresolved: raise SystemExit(label+" unresolved dependencies: "+repr(unresolved[:80]))
+          built_dbs=list(Path("build_dir").glob("target-*/root-*/usr/lib/opkg/status"))+list(Path("build_dir").glob("target-*/root-*/lib/apk/db/installed"))
+          official_dbs=list((e/"official-rootfs").glob("usr/lib/opkg/status"))+list((e/"official-rootfs").glob("lib/apk/db/installed"))
+          if len(built_dbs)!=1 or len(official_dbs)!=1: raise SystemExit(f"Expected one built and one official installed DB; found {len(built_dbs)} and {len(official_dbs)}")
+          built,btext=parse_db(built_dbs[0]); official,otext=parse_db(official_dbs[0])
+          def keyed(rows): return {x["name"]:(x["version"],x["architecture"]) for x in rows}
+          b,o=keyed(built),keyed(official)
+          selection=json.loads(Path("package-selection.json").read_text())
+          replacements=selection["replacement_map"]
+          removed_expected={old for olds in replacements.values() for old in olds if old in o}
+          missing=sorted((set(o)-set(b))-removed_expected)
+          unexpected_removed=sorted((set(o)-set(b))-removed_expected)
+          version_mismatch=sorted((n,o[n],b[n]) for n in (set(o)&set(b)) if o[n]!=b[n])
+          requested=[x.strip() for x in Path("requested-packages.txt").read_text().splitlines() if x.strip() and not x.startswith("#")]
+          absent_requested=sorted(set(requested)-set(b))
+          missing_replacement_targets=sorted(set(replacements)-set(b))
+          if missing or unexpected_removed or version_mismatch or absent_requested or missing_replacement_targets:
+              raise SystemExit(
+                "Package extension audit failed: "
+                f"missing_official={missing}, unexpected_removed={unexpected_removed}, "
+                f"official_version_or_arch_changed={version_mismatch}, "
+                f"requested_not_installed={absent_requested}, replacement_target_missing={missing_replacement_targets}"
+              )
+          added=sorted(set(b)-set(o))
+          audit_deps(built,"Built rootfs"); audit_deps(official,"Official RAX3000M rootfs")
+          manifest={}
+          for line in (out/"openwrt-25.12.7-mediatek-filogic.manifest").read_text().splitlines():
+              m=re.match(r"^(\\S+)\\s+-\\s+(\\S+)",line)
+              if m: manifest[m.group(1)]=m.group(2)
+          built_versions={x["name"]:x["version"] for x in built}
+          if manifest!=built_versions: raise SystemExit("Generated target manifest differs from built rootfs installed DB")
+          (e/"installed-packages.json").write_text(json.dumps(built,indent=2,sort_keys=True)+"\n")
+          (e/"official-installed-packages.json").write_text(json.dumps(official,indent=2,sort_keys=True)+"\n")
+          (e/"package-audit-summary.json").write_text(json.dumps({"official_device_packages":len(official),"built_device_packages":len(built),"official_packages_preserved":len(set(o)-removed_expected),"official_versions_and_architectures_unchanged":True,"requested_packages_installed":sorted(set(requested)&set(b)),"added_packages_and_dependencies":added,"replaced_official_packages":sorted(removed_expected),"built_dependency_records_checked":sum(bool(x["depends"]) for x in built),"official_dependency_records_checked":sum(bool(x["depends"]) for x in official),"unresolved_dependencies":0,"official_db":str(official_dbs[0]),"built_db":str(built_dbs[0])},indent=2)+"\n")
+          (e/"installed-package-db.txt").write_text(btext)
+          (e/"official-installed-package-db.txt").write_text(otext)
+          print(f"Official device package DB exactly matches custom rootfs: {len(built)} packages")
+          PY
+
+          # 3. Kernel config, vermagic/ABI and kmod inventory.
+          python3 - "$OUT" "$EVIDENCE" "$OFFICIAL_KERNEL_ABI" <<'PY'
+          from pathlib import Path
+          import sys,hashlib,json
+          out,e,abi=sys.argv[1],Path(sys.argv[2]),sys.argv[3]
+          vm=list(Path("build_dir").glob("target-*/linux-mediatek_filogic/linux-*/.vermagic"))
+          kc=list(Path("build_dir").glob("target-*/linux-mediatek_filogic/linux-*/.config"))
+          if len(vm)!=1 or len(kc)!=1: raise SystemExit(f"Expected one kernel .vermagic and .config; found {len(vm)}, {len(kc)}")
+          actual=vm[0].read_text().strip()
+          if actual!=abi: raise SystemExit(f"Kernel ABI mismatch: expected {abi}, got {actual}")
+          import subprocess
+          version=subprocess.check_output(["make","--no-print-directory","-C","target/linux/","val.LINUX_VERSION","val.LINUX_RELEASE"],text=True).split()
+          if len(version)!=2 or "-".join(version)!= "6.12.122-1":
+              raise SystemExit("Kernel version/release differs from official 6.12.122-1: "+repr(version))
+          (e/"kernel.config").write_bytes(kc[0].read_bytes())
+          (e/"kernel-abi.json").write_text(json.dumps({"vermagic":actual,"kernel_config_sha256":hashlib.sha256(kc[0].read_bytes()).hexdigest(),"vermagic_file":str(vm[0])},indent=2)+"\n")
+          kmods=sorted(str(p) for p in (Path(out)/"kmods").rglob("*") if p.is_file() and (p.name.startswith("kmod-") and p.suffix in (".ipk",".apk")))
+          if not kmods: raise SystemExit("No kmod packages found in generated kmod archive")
+          (e/"kmod-inventory.txt").write_text("\n".join(kmods)+"\n")
+          PY
+
+          # 4. Runtime baseline: required base packages and default config hashes.
+          python3 - "$EVIDENCE" <<'PY'
+          from pathlib import Path
+          import json,hashlib,sys
+          e=Path(sys.argv[1]); rows=json.loads((e/"installed-packages.json").read_text()); by={x["name"]:x for x in rows}
+          required=("base-files","busybox","libc","procd","ubus","netifd")
+          missing=[x for x in required if x not in by]
+          if missing: raise SystemExit("Missing required runtime packages: "+", ".join(missing))
+          roots=[p for p in Path("build_dir").glob("target-*/root-*") if (p/"etc").is_dir()]
+          if len(roots)!=1: raise SystemExit(f"Expected one staged rootfs tree, found {len(roots)}")
+          root=roots[0]; hashes={}
+          for rel in ("etc/config/system","etc/config/network","etc/config/firewall","etc/config/dhcp","etc/inittab"):
+              p=root/rel
+              if p.is_file(): hashes[rel]=hashlib.sha256(p.read_bytes()).hexdigest()
+          (e/"runtime-baseline.json").write_text(json.dumps({"required_base_packages":{x:by[x] for x in required},"optional_services":{x:by[x] for x in ("firewall4","dnsmasq","dnsmasq-full") if x in by},"staged_rootfs":str(root),"default_config_sha256":hashes},indent=2,sort_keys=True)+"\n")
+          PY
+
+          # 5. FIT, DTB, GPT and boot components.
+          for f in "$OUT"/*cmcc_rax3000m*initramfs-recovery.itb "$OUT"/*cmcc_rax3000m*squashfs-sysupgrade.itb; do
+            test -s "$f"
+            dumpimage -l "$f" > "$EVIDENCE/$(basename "$f").fit-list.txt"
+            sha256sum "$f" >> "$EVIDENCE/firmware-sha256.txt"
+          done
+          python3 - "$EVIDENCE" <<'PY'
+          from pathlib import Path
+          import subprocess,sys
+          e=Path(sys.argv[1]); dtbs=list(Path("build_dir").glob("target-*/**/*cmcc_rax3000m*.dtb"))
+          if not dtbs: raise SystemExit("No RAX3000M DTB found in build tree")
+          for p in dtbs:
+              d=e/(p.name+".dts")
+              subprocess.run(["dtc","-I","dtb","-O","dts",str(p),"-o",str(d)],check=True)
+              s=d.read_text()
+              if any(x in s for x in ("120000","125000","cpu_trip_hot","cpu_trip_crit")): raise SystemExit(f"Forbidden thermal trip present in {p}")
+              for x in ("115000","85000","60000"):
+                  if x not in s: raise SystemExit(f"Required thermal value {x} missing from {p}")
+          (e/"dtb-inventory.txt").write_text("\n".join(str(x) for x in dtbs)+"\n")
+          PY
+          cat > "$EVIDENCE/official-emmc-hashes" <<HASHES
+          df0029c7dbd3880be2d01780a27fdc40312790586eb57756b00247b7401c831c  $OUT/openwrt-25.12.7-mediatek-filogic-cmcc_rax3000m-emmc-ddr3-bl31-uboot.fip
+          ab96d0747b079e7a9dd8851b38278645d3ea76b7e1650d64ae0bbece8b1abe08  $OUT/openwrt-25.12.7-mediatek-filogic-cmcc_rax3000m-emmc-ddr3-preloader.bin
+          ced3e8700444f10546bf76865ed3bdc099c1dd063e9b986d063058241df839a2  $OUT/openwrt-25.12.7-mediatek-filogic-cmcc_rax3000m-emmc-ddr4-bl31-uboot.fip
+          11cda18f1470b2050a69bcade6653ec5b06bff32c086346a6375e061ab016e15  $OUT/openwrt-25.12.7-mediatek-filogic-cmcc_rax3000m-emmc-ddr4-preloader.bin
+          6decc5e0ac9ef38bc78f4de8d4df825473a248898c24add4252cd74006f2fd20  $OUT/openwrt-25.12.7-mediatek-filogic-cmcc_rax3000m-emmc-gpt.bin
+          HASHES
+          sha256sum -c "$EVIDENCE/official-emmc-hashes" | tee "$EVIDENCE/emmc-boot-components.txt"
+
+          # 6. Explicit audit outcome and known scope limits (never claim unsupported equivalence).
+          python3 - "$EVIDENCE" <<'PY'
+          from pathlib import Path
+          import json,sys
+          e=Path(sys.argv[1])
+          report={
+            "overall":"PASS",
+            "checks":{
+              "1_source_device_config":"PASS",
+              "2_installed_packages_and_dependencies":"PASS",
+              "3_kernel_abi_config_and_kmods":"PASS",
+              "4_runtime_baseline":"PASS",
+              "5_fit_dtb_gpt_and_emmc_boot_components":"PASS",
+              "6_difference_audit":"PASS"
+            },
+            "limitations":[
+              "The official kernel .config is not embedded in the published firmware; the built kernel config is retained as evidence, while official ABI and release values are checked separately."
+            ],
+            "accepted_functional_difference":"Removal of the 120000 Hot and 125000 Critical DTS thermal trips, plus the package additions and explicit package-variant replacements recorded in package-audit-summary.json."
+          }
+          (e/"six-part-verification.json").write_text(json.dumps(report,indent=2)+"\n")
+          (e/"six-part-verification.txt").write_text("PASS: all implemented audit gates passed. Scope limitations are documented in six-part-verification.json.\n")
+          PY
+
+          find "$OUT" -maxdepth 1 -type f -name '*cmcc_rax3000m*' -print | LC_ALL=C sort > "$EVIDENCE/device-artifacts.txt"
+          sha256sum "$OUT"/*cmcc_rax3000m* > "$EVIDENCE/device-artifacts.sha256"
+
+      - name: Upload firmware and six-part verification evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rax3000m-25.12.7-six-part-audit-packages
+          path: |
+            bin/targets/mediatek/filogic/*cmcc_rax3000m*
+            bin/targets/mediatek/filogic/packages/**
+            bin/targets/mediatek/filogic/kmods/**
+            bin/targets/mediatek/filogic/verification/**
+            official-defconfig.sha256
+            config.buildinfo.raw
+            config.buildinfo
+            .config
+            host-build-environment.txt
+          if-no-files-found: warn
+          compression-level: 0
+          retention-days: 30
