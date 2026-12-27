@@ -19,9 +19,6 @@ jobs:
   build:
     name: OpenWrt 25.12.7 official Buildbot stages + two thermal-trip edits
     runs-on: ubuntu-24.04
-    container:
-      image: ghcr.io/openwrt/buildbot/buildworker-v3.11.8:v27
-      options: --user root
     timeout-minutes: 360
 
     env:
@@ -41,37 +38,52 @@ jobs:
           ref: v25.12.7
           fetch-depth: 0
 
-      - name: Prepare the official Buildbot worker environment
+      - name: Install Ubuntu 24.04 native build dependencies
+        shell: bash
+        run: |
+          set -euxo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang flex bison gawk gettext git \
+            libncurses-dev libssl-dev zlib1g-dev libelf-dev \
+            python3 python3-setuptools perl rsync subversion swig \
+            unzip file wget curl xsltproc device-tree-compiler \
+            ccache time patch xz-utils bzip2 gzip tar coreutils \
+            diffutils findutils grep which
+          umask 022
+          test "$(umask)" = "0022"
+          {
+            echo "Ubuntu runner:"
+            lsb_release -a
+            echo
+            echo "Build tool versions:"
+            gcc --version | head -n 1
+            g++ --version | head -n 1
+            make --version | head -n 1
+            python3 --version
+            git --version
+            echo
+            echo "Installed build dependency package versions:"
+            dpkg-query -W -f='${binary:Package}=${Version}\n' \
+              build-essential clang flex bison gawk gettext git \
+              libncurses-dev libssl-dev zlib1g-dev libelf-dev \
+              python3 python3-setuptools perl rsync subversion swig \
+              unzip file wget curl xsltproc device-tree-compiler ccache
+          } | tee host-build-environment.txt
+
+      - name: Verify the exact OpenWrt release checkout
         shell: bash
         run: |
           set -euxo pipefail
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           test "$(git rev-parse HEAD)" = "$OPENWRT_COMMIT"
-          # The official Buildbot worker image is pre-provisioned with the build
-          # toolchain. Do not mutate its pinned Debian environment with apt:
-          # Bullseye security package indexes can point at expired package URLs.
-          for tool in bash git make gcc g++ python3 perl tar find diff \
-                      clang flex bison msgfmt rsync swig unzip wget curl \
-                      xsltproc file dtc ccache; do
-            command -v "$tool" >/dev/null || {
-              echo "Missing required Buildbot worker tool: $tool" >&2
-              exit 1
-            }
-          done
-          for header in openssl/ssl.h ncurses.h zlib.h elf.h; do
-            test -r "/usr/include/$header" || {
-              echo "Missing required build header: /usr/include/$header" >&2
-              exit 1
-            }
-          done
-          chown -R buildbot:buildbot "$GITHUB_WORKSPACE"
           echo "OpenWrt source commit: $(git rev-parse HEAD)"
 
       - name: Load the exact official 25.12.7 feeds and config
         shell: bash
         run: |
           set -euo pipefail
-          runuser -u buildbot --preserve-environment -- bash -c '
+          bash -c '
             set -euo pipefail
             cd "$GITHUB_WORKSPACE"
             curl -fsSL "$OFFICIAL_BASE/feeds.buildinfo" -o feeds.conf
@@ -107,7 +119,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          runuser -u buildbot --preserve-environment -- bash -c '
+          bash -c '
             set -euo pipefail
             cd "$GITHUB_WORKSPACE"
             python3 - <<'PY'
@@ -182,7 +194,7 @@ jobs:
       - name: Buildbot stage - download sources
         shell: bash
         run: |
-          runuser -u buildbot --preserve-environment -- bash -c '
+          bash -c '
             cd "$GITHUB_WORKSPACE"
             make -j"$(nproc)" download V=s
           '
@@ -190,7 +202,7 @@ jobs:
       - name: Buildbot stage - tools and toolchain
         shell: bash
         run: |
-          runuser -u buildbot --preserve-environment -- bash -c '
+          bash -c '
             set -euo pipefail
             cd "$GITHUB_WORKSPACE"
             export CC="ccache gcc"
@@ -203,7 +215,7 @@ jobs:
       - name: Buildbot stage - kernel and kmods
         shell: bash
         run: |
-          runuser -u buildbot --preserve-environment -- bash -c '
+          bash -c '
             set -euo pipefail
             cd "$GITHUB_WORKSPACE"
             make -j"$(nproc)" target/compile V=s IGNORE_ERRORS="n m" BUILD_LOG=1
@@ -220,7 +232,7 @@ jobs:
       - name: Buildbot stage - packages and firmware images
         shell: bash
         run: |
-          runuser -u buildbot --preserve-environment -- bash -c '
+          bash -c '
             set -euo pipefail
             cd "$GITHUB_WORKSPACE"
             make package/cleanup V=s
@@ -235,7 +247,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          runuser -u buildbot --preserve-environment -- bash -c '
+          bash -c '
             set -euo pipefail
             cd "$GITHUB_WORKSPACE"
             OUT="bin/targets/mediatek/filogic"
