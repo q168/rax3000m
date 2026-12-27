@@ -121,47 +121,53 @@ jobs:
                   set_symbol(match.group(1).removeprefix("CONFIG_"), "n")
 
           set_symbol("TARGET_DEVICE_mediatek_filogic_DEVICE_cmcc_rax3000m", "y")
-          config.write_text("\\n".join(lines) + "\\n")
+          config.write_text("\n".join(lines) + "\n")
           print("Prepared official config for RAX3000M only.")
           PY
 
           make defconfig
 
           # Verify the final Kconfig result, not just the pre-defconfig edits.
-          for option in \
-            'CONFIG_TARGET_mediatek=y' \
-            'CONFIG_TARGET_mediatek_filogic=y' \
-            'CONFIG_TARGET_MULTI_PROFILE=y' \
-            'CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_cmcc_rax3000m=y'; do
-            grep -Fxq "$option" .config || {
-              echo "::error::Required RAX3000M option missing after defconfig: $option"
-              exit 1
-            }
-          done
+          python3 - <<'PY'
+          from pathlib import Path
 
-          for option in \
-            'CONFIG_ALL' \
-            'CONFIG_ALL_KMODS' \
-            'CONFIG_ALL_NONSHARED' \
-            'CONFIG_TARGET_ALL_PROFILES'; do
-            if grep -Eq "^\${option}=y$" .config; then
-              echo "::error::Unexpected broad-build option enabled after defconfig: ${option}"
-              exit 1
-            fi
-          done
+          lines = Path(".config").read_text().splitlines()
+          enabled = {
+              line.split("=", 1)[0]
+              for line in lines
+              if line.startswith("CONFIG_") and line.endswith("=y")
+          }
 
-          mapfile -t selected_devices < <(
-            sed -n 's/^\\(CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_[A-Za-z0-9_]*\\)=y$/\\1/p' .config
-          )
-          if [ "\${#selected_devices[@]}" -ne 1 ] ||
-             [ "\${selected_devices[0]}" != 'CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_cmcc_rax3000m' ]; then
-            echo "::error::Expected only RAX3000M selected; got:"
-            printf '%s\\n' "\${selected_devices[@]}"
-            exit 1
-          fi
+          required = {
+              "CONFIG_TARGET_mediatek",
+              "CONFIG_TARGET_mediatek_filogic",
+              "CONFIG_TARGET_MULTI_PROFILE",
+              "CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_cmcc_rax3000m",
+          }
+          disabled = {
+              "CONFIG_ALL",
+              "CONFIG_ALL_KMODS",
+              "CONFIG_ALL_NONSHARED",
+              "CONFIG_TARGET_ALL_PROFILES",
+          }
+          missing = sorted(required - enabled)
+          unexpected = sorted(disabled & enabled)
+          prefix = "CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_"
+          selected_devices = sorted(x for x in enabled if x.startswith(prefix))
+          expected_devices = [prefix + "cmcc_rax3000m"]
 
-          echo "Final configuration selects RAX3000M only."
-          grep -E '^(CONFIG_TARGET_mediatek=y|CONFIG_TARGET_mediatek_filogic=y|CONFIG_TARGET_MULTI_PROFILE=y|CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_cmcc_rax3000m=y)
+          if missing:
+              raise SystemExit(f"Required RAX3000M config missing after defconfig: {missing}")
+          if unexpected:
+              raise SystemExit(f"Broad-build options unexpectedly enabled: {unexpected}")
+          if selected_devices != expected_devices:
+              raise SystemExit(f"Expected only RAX3000M selected; got: {selected_devices}")
+
+          print("Final .config selects RAX3000M only.")
+          print("ALL, ALL_KMODS, ALL_NONSHARED and TARGET_ALL_PROFILES are disabled.")
+          PY
+
+          grep -E '^(CONFIG_TARGET_mediatek=y|CONFIG_TARGET_mediatek_filogic=y|CONFIG_TARGET_MULTI_PROFILE=y|CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_cmcc_rax3000m=y)$' .config
 
       - name: Remove only the 120C Hot and 125C Critical thermal trips
         shell: bash
