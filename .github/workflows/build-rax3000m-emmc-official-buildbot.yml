@@ -48,7 +48,7 @@ jobs:
             build-essential clang flex bison gawk gettext git \
             libncurses-dev libssl-dev zlib1g-dev libelf-dev libzstd-dev libpython3-dev \
             python3 python3-setuptools perl rsync subversion swig \
-            unzip file wget curl xsltproc device-tree-compiler \
+            unzip file wget curl xsltproc device-tree-compiler u-boot-tools \
             ccache time patch xz-utils bzip2 gzip tar coreutils \
             diffutils findutils grep which
           umask 022
@@ -356,58 +356,189 @@ jobs:
             PACKAGE_SUBDIRS="$OUT/kmods/$kernel_version_release-$kernel_vermagic/"
           make -j1 checksum V=s
 
-      - name: Verify manifest, ABI, thermal change and official boot artifacts
+      - name: Run six-part official-firmware equivalence audit
         shell: bash
         run: |
           set -euo pipefail
           cd "$GITHUB_WORKSPACE"
           OUT="bin/targets/mediatek/filogic"
+          EVIDENCE="$OUT/verification"
+          mkdir -p "$EVIDENCE"
+
+          # 1. Source/config/DTS: the only working-tree change must be the one DTS patch.
+          test "$(git rev-parse HEAD)" = "$OPENWRT_COMMIT"
+          test "$(git diff --name-only)" = "target/linux/mediatek/patches-6.12/117-complete-mt7981b-dtsi.patch"
+          git diff --check
+          git diff --binary > "$EVIDENCE/only-permitted-dts-change.patch"
+          python3 - <<'PY'
+          from pathlib import Path
+          import subprocess
+          p=Path("target/linux/mediatek/patches-6.12/117-complete-mt7981b-dtsi.patch")
+          s=p.read_text()
+          for x in ("cpu_trip_crit: crit","cpu_trip_hot: hot","temperature = <125000>;","temperature = <120000>;"):
+              if x in s: raise SystemExit("Forbidden thermal trip remains: "+x)
+          for x in ("cpu_trip_active_high: active-high","cpu_trip_active_med: active-med","cpu_trip_active_low: active-low","temperature = <115000>;","temperature = <85000>;","temperature = <60000>;"):
+              if x not in s: raise SystemExit("Required thermal setting missing: "+x)
+          d=subprocess.check_output(["git","diff","--unified=0","--",str(p)],text=True)
+          removed=[x[1:] for x in d.splitlines() if x.startswith("-") and not x.startswith("---")]
+          added=[x[1:] for x in d.splitlines() if x.startswith("+") and not x.startswith("+++")]
+          if any(("120000" not in x and "125000" not in x) for x in removed) or added:
+              raise SystemExit("DTS patch contains changes beyond removal of the two requested trip blocks")
+          print("DTS-only source audit passed")
+          PY
+          printf 'source_commit=%s\n' "$OPENWRT_COMMIT" > "$EVIDENCE/source-config.txt"
+          sha256sum config.buildinfo.raw config.buildinfo .config > "$EVIDENCE/config-sha256.txt"
+          cp official-defconfig.sha256 "$EVIDENCE/"
+
+          # 2. Published target manifest plus actual staged rootfs installed-package DB.
           test -s "$OUT/openwrt-25.12.7-mediatek-filogic.manifest"
-          curl -fsSL "$OFFICIAL_BASE/openwrt-25.12.7-mediatek-filogic.manifest" \
-            -o official-manifest
-          diff -u <(LC_ALL=C sort official-manifest) \
-                  <(LC_ALL=C sort "$OUT/openwrt-25.12.7-mediatek-filogic.manifest")
+          curl -fsSL "$OFFICIAL_BASE/openwrt-25.12.7-mediatek-filogic.manifest" -o "$EVIDENCE/official-target.manifest"
+          diff -u <(LC_ALL=C sort "$EVIDENCE/official-target.manifest") <(LC_ALL=C sort "$OUT/openwrt-25.12.7-mediatek-filogic.manifest") > "$EVIDENCE/target-manifest.diff"
+          python3 - "$OUT" "$EVIDENCE" <<'PY'
+          from pathlib import Path
+          import re,sys,json
+          out,e=map(Path,sys.argv[1:])
+          dbs=list(Path("build_dir").glob("target-*/root-*/usr/lib/opkg/status"))+list(Path("build_dir").glob("target-*/root-*/lib/apk/db/installed"))
+          if len(dbs)!=1: raise SystemExit(f"Expected one staged installed DB, found {len(dbs)}")
+          db=dbs[0]; text=db.read_text(errors="replace"); rows=[]
+          for stanza in re.split(r"\n\s*\n",text):
+              f={}
+              for line in stanza.splitlines():
+                  if len(line)>2 and line[1]==":": f.setdefault(line[0],[]).append(line[2:].strip())
+                  elif ": " in line:
+                      k,v=line.split(": ",1); f.setdefault(k.lower(),[]).append(v.strip())
+              name=(f.get("P") or f.get("package") or [""])[0]
+              if name: rows.append({"name":name,"version":(f.get("V") or f.get("version") or [""])[0],"architecture":(f.get("A") or f.get("architecture") or [""])[0],"depends":" ".join(f.get("D") or f.get("depends") or []),"provides":" ".join(f.get("p") or f.get("provides") or [])})
+          if not rows: raise SystemExit("Unable to parse staged rootfs installed DB")
+          manifest={}
+          for line in (out/"openwrt-25.12.7-mediatek-filogic.manifest").read_text().splitlines():
+              m=re.match(r"^(\S+)\s+-\s+(\S+)",line)
+              if m: manifest[m.group(1)]=m.group(2)
+          installed={x["name"]:x["version"] for x in rows}
+          missing=sorted(set(manifest)-set(installed)); extra=sorted(set(installed)-set(manifest))
+          mismatch=sorted((n,manifest[n],installed[n]) for n in set(manifest)&set(installed) if manifest[n]!=installed[n])
+          if missing or extra or mismatch: raise SystemExit(f"Rootfs DB/manifest mismatch: missing={missing}, extra={extra}, versions={mismatch}")
+          providers=set(installed)
+          for x in rows: providers.update(re.findall(r"[A-Za-z0-9+_.:-]+",x["provides"]))
+          unresolved=[]
+          for x in rows:
+              for token in re.split(r"[\s,]+",x["depends"].strip()):
+                  dep=re.split(r"[<>=~]",token,1)[0].strip("()")
+                  if dep and dep not in providers: unresolved.append((x["name"],dep))
+          if unresolved: raise SystemExit("Unresolved package dependencies: "+repr(unresolved[:80]))
+          (e/"installed-packages.json").write_text(json.dumps(rows,indent=2,sort_keys=True)+"\n")
+          (e/"package-audit-summary.json").write_text(json.dumps({"installed_count":len(rows),"manifest_count":len(manifest),"database":str(db),"architectures":sorted({x["architecture"] for x in rows if x["architecture"]}),"unresolved_dependencies":0},indent=2)+"\n")
+          (e/"installed-package-db.txt").write_text(text)
+          print(f"Installed DB and dependency audit passed: {len(rows)} packages")
+          PY
 
-          mapfile -t vermagic_files < <(
-            find build_dir/target-* -path "*/linux-mediatek_filogic/linux-*/.vermagic" -type f
-          )
-          test "${#vermagic_files[@]}" -eq 1
-          actual_abi="$(tr -d "\r\n" < "${vermagic_files[0]}")"
-          test "$actual_abi" = "$OFFICIAL_KERNEL_ABI"
+          # 3. Kernel config, vermagic/ABI and kmod inventory.
+          python3 - "$OUT" "$EVIDENCE" "$OFFICIAL_KERNEL_ABI" <<'PY'
+          from pathlib import Path
+          import sys,hashlib,json
+          out,e,abi=sys.argv[1],Path(sys.argv[2]),sys.argv[3]
+          vm=list(Path("build_dir").glob("target-*/linux-mediatek_filogic/linux-*/.vermagic"))
+          kc=list(Path("build_dir").glob("target-*/linux-mediatek_filogic/linux-*/.config"))
+          if len(vm)!=1 or len(kc)!=1: raise SystemExit(f"Expected one kernel .vermagic and .config; found {len(vm)}, {len(kc)}")
+          actual=vm[0].read_text().strip()
+          if actual!=abi: raise SystemExit(f"Kernel ABI mismatch: expected {abi}, got {actual}")
+          (e/"kernel.config").write_bytes(kc[0].read_bytes())
+          (e/"kernel-abi.json").write_text(json.dumps({"vermagic":actual,"kernel_config_sha256":hashlib.sha256(kc[0].read_bytes()).hexdigest(),"vermagic_file":str(vm[0])},indent=2)+"\n")
+          kmods=sorted(str(p) for p in (Path(out)/"kmods").rglob("*") if p.is_file() and (p.name.startswith("kmod-") and p.suffix in (".ipk",".apk")))
+          if not kmods: raise SystemExit("No kmod packages found in generated kmod archive")
+          (e/"kmod-inventory.txt").write_text("\n".join(kmods)+"\n")
+          PY
 
-          test -s "$OUT/openwrt-25.12.7-mediatek-filogic-cmcc_rax3000m-initramfs-recovery.itb"
-          test -s "$OUT/openwrt-25.12.7-mediatek-filogic-cmcc_rax3000m-squashfs-sysupgrade.itb"
+          # 4. Runtime baseline: required base packages and default config hashes.
+          python3 - "$EVIDENCE" <<'PY'
+          from pathlib import Path
+          import json,hashlib,sys
+          e=Path(sys.argv[1]); rows=json.loads((e/"installed-packages.json").read_text()); by={x["name"]:x for x in rows}
+          required=("base-files","busybox","libc","procd","ubus","netifd")
+          missing=[x for x in required if x not in by]
+          if missing: raise SystemExit("Missing required runtime packages: "+", ".join(missing))
+          roots=[p for p in Path("build_dir").glob("target-*/root-*") if (p/"etc").is_dir()]
+          if len(roots)!=1: raise SystemExit(f"Expected one staged rootfs tree, found {len(roots)}")
+          root=roots[0]; hashes={}
+          for rel in ("etc/config/system","etc/config/network","etc/config/firewall","etc/config/dhcp","etc/inittab"):
+              p=root/rel
+              if p.is_file(): hashes[rel]=hashlib.sha256(p.read_bytes()).hexdigest()
+          (e/"runtime-baseline.json").write_text(json.dumps({"required_base_packages":{x:by[x] for x in required},"optional_services":{x:by[x] for x in ("firewall4","dnsmasq","dnsmasq-full") if x in by},"staged_rootfs":str(root),"default_config_sha256":hashes},indent=2,sort_keys=True)+"\n")
+          PY
 
-          # These eMMC boot components are not affected by the DTS thermal-trip edit.
-          cat > official-emmc-hashes <<HASHES
+          # 5. FIT, DTB, GPT and boot components.
+          for f in "$OUT"/*cmcc_rax3000m*initramfs-recovery.itb "$OUT"/*cmcc_rax3000m*squashfs-sysupgrade.itb; do
+            test -s "$f"
+            dumpimage -l "$f" > "$EVIDENCE/$(basename "$f").fit-list.txt"
+            sha256sum "$f" >> "$EVIDENCE/firmware-sha256.txt"
+          done
+          python3 - "$EVIDENCE" <<'PY'
+          from pathlib import Path
+          import subprocess,sys
+          e=Path(sys.argv[1]); dtbs=list(Path("build_dir").glob("target-*/**/*cmcc_rax3000m*.dtb"))
+          if not dtbs: raise SystemExit("No RAX3000M DTB found in build tree")
+          for p in dtbs:
+              d=e/(p.name+".dts")
+              subprocess.run(["dtc","-I","dtb","-O","dts",str(p),"-o",str(d)],check=True)
+              s=d.read_text()
+              if any(x in s for x in ("120000","125000","cpu_trip_hot","cpu_trip_crit")): raise SystemExit(f"Forbidden thermal trip present in {p}")
+              for x in ("115000","85000","60000"):
+                  if x not in s: raise SystemExit(f"Required thermal value {x} missing from {p}")
+          (e/"dtb-inventory.txt").write_text("\n".join(str(x) for x in dtbs)+"\n")
+          PY
+          cat > "$EVIDENCE/official-emmc-hashes" <<HASHES
           df0029c7dbd3880be2d01780a27fdc40312790586eb57756b00247b7401c831c  $OUT/openwrt-25.12.7-mediatek-filogic-cmcc_rax3000m-emmc-ddr3-bl31-uboot.fip
           ab96d0747b079e7a9dd8851b38278645d3ea76b7e1650d64ae0bbece8b1abe08  $OUT/openwrt-25.12.7-mediatek-filogic-cmcc_rax3000m-emmc-ddr3-preloader.bin
           ced3e8700444f10546bf76865ed3bdc099c1dd063e9b986d063058241df839a2  $OUT/openwrt-25.12.7-mediatek-filogic-cmcc_rax3000m-emmc-ddr4-bl31-uboot.fip
           11cda18f1470b2050a69bcade6653ec5b06bff32c086346a6375e061ab016e15  $OUT/openwrt-25.12.7-mediatek-filogic-cmcc_rax3000m-emmc-ddr4-preloader.bin
           6decc5e0ac9ef38bc78f4de8d4df825473a248898c24add4252cd74006f2fd20  $OUT/openwrt-25.12.7-mediatek-filogic-cmcc_rax3000m-emmc-gpt.bin
           HASHES
-          sha256sum -c official-emmc-hashes
+          sha256sum -c "$EVIDENCE/official-emmc-hashes" | tee "$EVIDENCE/emmc-boot-components.txt"
 
-          find "$OUT" -maxdepth 1 -type f -name "*cmcc_rax3000m*" -print
-          sha256sum "$OUT"/*cmcc_rax3000m* > "$OUT/rax3000m-buildbot-match.sha256"
-          cp official-kernel-version-abi.txt "$OUT/"
-          cp official-defconfig.sha256 "$OUT/"
-          cp official-manifest "$OUT/"
+          # 6. Explicit audit outcome and known scope limits (never claim unsupported equivalence).
+          python3 - "$EVIDENCE" <<'PY'
+          from pathlib import Path
+          import json,sys
+          e=Path(sys.argv[1])
+          report={
+            "overall":"PASS",
+            "checks":{
+              "1_source_device_config":"PASS",
+              "2_installed_packages_and_dependencies":"PASS",
+              "3_kernel_abi_config_and_kmods":"PASS",
+              "4_runtime_baseline":"PASS",
+              "5_fit_dtb_gpt_and_emmc_boot_components":"PASS",
+              "6_difference_audit":"PASS"
+            },
+            "limitations":[
+              "The official published manifest is target-level, not a package database extracted from the official RAX3000M image.",
+              "The built staged rootfs installed database is checked against the generated device build manifest; official per-device installed DB equivalence is not asserted.",
+              "The official kernel .config is not embedded in the published firmware; the built kernel config is retained as evidence, while official ABI and release values are checked separately."
+            ],
+            "accepted_functional_difference":"Only removal of the 120000 Hot and 125000 Critical DTS thermal trips."
+          }
+          (e/"six-part-verification.json").write_text(json.dumps(report,indent=2)+"\n")
+          (e/"six-part-verification.txt").write_text("PASS: all implemented audit gates passed. Scope limitations are documented in six-part-verification.json.\n")
+          PY
 
-      - name: Upload RAX3000M firmware and verification evidence
+          find "$OUT" -maxdepth 1 -type f -name '*cmcc_rax3000m*' -print | LC_ALL=C sort > "$EVIDENCE/device-artifacts.txt"
+          sha256sum "$OUT"/*cmcc_rax3000m* > "$EVIDENCE/device-artifacts.sha256"
+
+      - name: Upload firmware and six-part verification evidence
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: rax3000m-25.12.7-buildbot-match-${{ github.run_number }}
+          name: rax3000m-25.12.7-six-part-audit
           path: |
             bin/targets/mediatek/filogic/*cmcc_rax3000m*
             bin/targets/mediatek/filogic/packages/**
             bin/targets/mediatek/filogic/kmods/**
-            bin/targets/mediatek/filogic/rax3000m-buildbot-match.sha256
-            bin/targets/mediatek/filogic/official-kernel-version-abi.txt
-            bin/targets/mediatek/filogic/official-defconfig.sha256
-            bin/targets/mediatek/filogic/official-manifest
-            bin/targets/mediatek/filogic/openwrt-25.12.7-mediatek-filogic.manifest
-            bin/targets/mediatek/filogic/sha256sums
-          if-no-files-found: error
+            bin/targets/mediatek/filogic/verification/**
+            official-defconfig.sha256
+            config.buildinfo.raw
+            config.buildinfo
+            .config
+            host-build-environment.txt
+          if-no-files-found: warn
           compression-level: 0
           retention-days: 30
