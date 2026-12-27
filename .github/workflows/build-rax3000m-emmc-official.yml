@@ -116,7 +116,7 @@ jobs:
           prefix = "CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_"
           rax = prefix + "cmcc_rax3000m"
           for line in list(lines):
-              match = re.match(r"^(CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_[A-Za-z0-9_]+)=y$", line)
+              match = re.match(r"^(CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_[A-Za-z0-9_-]+)=y$", line)
               if match and match.group(1) != rax:
                   set_symbol(match.group(1).removeprefix("CONFIG_"), "n")
 
