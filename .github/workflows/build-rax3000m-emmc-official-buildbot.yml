@@ -245,13 +245,13 @@ jobs:
             test -s "$OUT/openwrt-25.12.7-mediatek-filogic-cmcc_rax3000m-squashfs-sysupgrade.itb"
 
             # These eMMC boot components are not affected by the DTS thermal-trip edit.
-            cat > official-emmc-hashes <<EOF
-            df0029c7dbd3880be2d01780a27fdc40312790586eb57756b00247b7401c831c  $OUT/openwrt-25.12.7-mediatek-filogic-cmcc_rax3000m-emmc-ddr3-bl31-uboot.fip
-            ab96d0747b079e7a9dd8851b38278645d3ea76b7e1650d64ae0bbece8b1abe08  $OUT/openwrt-25.12.7-mediatek-filogic-cmcc_rax3000m-emmc-ddr3-preloader.bin
-            ced3e8700444f10546bf76865ed3bdc099c1dd063e9b986d063058241df839a2  $OUT/openwrt-25.12.7-mediatek-filogic-cmcc_rax3000m-emmc-ddr4-bl31-uboot.fip
-            11cda18f1470b2050a69bcade6653ec5b06bff32c086346a6375e061ab016e15  $OUT/openwrt-25.12.7-mediatek-filogic-cmcc_rax3000m-emmc-ddr4-preloader.bin
-            6decc5e0ac9ef38bc78f4de8d4df825473a248898c24add4252cd74006f2fd20  $OUT/openwrt-25.12.7-mediatek-filogic-cmcc_rax3000m-emmc-gpt.bin
-            EOF
+            printf '%s\\n' \
+              "df0029c7dbd3880be2d01780a27fdc40312790586eb57756b00247b7401c831c  $OUT/openwrt-25.12.7-mediatek-filogic-cmcc_rax3000m-emmc-ddr3-bl31-uboot.fip" \
+              "ab96d0747b079e7a9dd8851b38278645d3ea76b7e1650d64ae0bbece8b1abe08  $OUT/openwrt-25.12.7-mediatek-filogic-cmcc_rax3000m-emmc-ddr3-preloader.bin" \
+              "ced3e8700444f10546bf76865ed3bdc099c1dd063e9b986d063058241df839a2  $OUT/openwrt-25.12.7-mediatek-filogic-cmcc_rax3000m-emmc-ddr4-bl31-uboot.fip" \
+              "11cda18f1470b2050a69bcade6653ec5b06bff32c086346a6375e061ab016e15  $OUT/openwrt-25.12.7-mediatek-filogic-cmcc_rax3000m-emmc-ddr4-preloader.bin" \
+              "6decc5e0ac9ef38bc78f4de8d4df825473a248898c24add4252cd74006f2fd20  $OUT/openwrt-25.12.7-mediatek-filogic-cmcc_rax3000m-emmc-gpt.bin" \
+              > official-emmc-hashes
             sha256sum -c official-emmc-hashes
 
             find "$OUT" -maxdepth 1 -type f -name "*cmcc_rax3000m*" -print
