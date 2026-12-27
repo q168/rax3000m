@@ -638,7 +638,29 @@ jobs:
           # 2. Published target manifest plus actual staged rootfs installed-package DB.
           test -s "$OUT/openwrt-25.12.7-mediatek-filogic.manifest"
           curl -fsSL "$OFFICIAL_BASE/openwrt-25.12.7-mediatek-filogic.manifest" -o "$EVIDENCE/official-target.manifest"
-          diff -u <(LC_ALL=C sort "$EVIDENCE/official-target.manifest") <(LC_ALL=C sort "$OUT/openwrt-25.12.7-mediatek-filogic.manifest") > "$EVIDENCE/target-manifest.diff"
+          python3 - "$EVIDENCE/official-target.manifest" "$OUT/openwrt-25.12.7-mediatek-filogic.manifest" "$EVIDENCE" <<'PY'
+          from pathlib import Path
+          import re,sys,json
+          official_path,built_path,e=Path(sys.argv[1]),Path(sys.argv[2]),Path(sys.argv[3])
+          def parse(path):
+              result={}
+              for line in path.read_text().splitlines():
+                  m=re.match(r"^(\S+)\s+-\s+(\S+)",line)
+                  if m: result[m.group(1)]=m.group(2)
+              if not result: raise SystemExit("Unable to parse package manifest: "+str(path))
+              return result
+          official,built=parse(official_path),parse(built_path)
+          missing=sorted(set(official)-set(built))
+          changed=sorted((name,version,built.get(name)) for name,version in official.items() if name in built and built[name]!=version)
+          if missing or changed:
+              raise SystemExit(f"Official target manifest packages were not preserved: missing={missing}, changed={changed}")
+          (e/"target-manifest-extension.json").write_text(json.dumps({
+              "official_manifest_packages":len(official),
+              "built_manifest_packages":len(built),
+              "official_entries_preserved":True,
+              "added_manifest_entries":sorted(set(built)-set(official))
+          },indent=2)+"\n")
+          PY
           curl -fsSL "$OFFICIAL_BASE/openwrt-25.12.7-mediatek-filogic-cmcc_rax3000m-squashfs-sysupgrade.itb" -o "$EVIDENCE/official-rax3000m-sysupgrade.itb"
           echo "55e39c48b6438f2eb3a99153f5a98074f1007535524c1693aa2313ad5f9b1911  $EVIDENCE/official-rax3000m-sysupgrade.itb" | sha256sum -c -
           dumpimage -l "$EVIDENCE/official-rax3000m-sysupgrade.itb" > "$EVIDENCE/official-sysupgrade-fit-list.txt"
@@ -692,16 +714,16 @@ jobs:
           selection=json.loads(Path("package-selection.json").read_text())
           replacements=selection["replacement_map"]
           removed_expected={old for olds in replacements.values() for old in olds if old in o}
-          missing=sorted((set(o)-set(b))-removed_expected)
           unexpected_removed=sorted((set(o)-set(b))-removed_expected)
+          replacement_still_installed=sorted(removed_expected & set(b))
           version_mismatch=sorted((n,o[n],b[n]) for n in (set(o)&set(b)) if o[n]!=b[n])
           requested=[x.strip() for x in Path("requested-packages.txt").read_text().splitlines() if x.strip() and not x.startswith("#")]
           absent_requested=sorted(set(requested)-set(b))
           missing_replacement_targets=sorted(set(replacements)-set(b))
-          if missing or unexpected_removed or version_mismatch or absent_requested or missing_replacement_targets:
+          if unexpected_removed or replacement_still_installed or version_mismatch or absent_requested or missing_replacement_targets:
               raise SystemExit(
                 "Package extension audit failed: "
-                f"missing_official={missing}, unexpected_removed={unexpected_removed}, "
+                f"unexpected_removed={unexpected_removed}, replacement_still_installed={replacement_still_installed}, "
                 f"official_version_or_arch_changed={version_mismatch}, "
                 f"requested_not_installed={absent_requested}, replacement_target_missing={missing_replacement_targets}"
               )
