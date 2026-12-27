@@ -1,0 +1,401 @@
+name: Build RAX3000M eMMC - OpenWrt 25.12.7 Official ABI - Packages
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - test/rax3000m-only-25.12.7
+    paths:
+      - ".github/workflows/build-rax3000m-emmc-official-packages.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rax3000m-25.12.7-official-packages-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Official 25.12.7 config - RAX3000M only - Packages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+
+    env:
+      OPENWRT_COMMIT: 9b2171e9c4934faed2e074f9075c26686b55b505
+      OFFICIAL_BASE: https://downloads.openwrt.org/releases/25.12.7/targets/mediatek/filogic
+      OFFICIAL_CONFIG_SHA256: 3ab7e73785f2f4e03ab58a94e411a3fd7a4e1f0cb23e543903bdb046d5cd8c69
+      OFFICIAL_FEEDS_SHA256: 4b47151d04dfea98dcd5419f23804d686f2a4c2ed25983df9d736e50ebc97e77
+      OFFICIAL_KERNEL_ABI: d8fec27422a1f85c9ef6749beff86102
+      OFFICIAL_KERNEL_VERSION: 6.12.122-1
+
+    steps:
+      - name: Checkout the exact official OpenWrt 25.12.7 source commit
+        uses: actions/checkout@v4
+        with:
+          repository: openwrt/openwrt
+          ref: 9b2171e9c4934faed2e074f9075c26686b55b505
+          fetch-depth: 1
+
+      - name: Verify source revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          actual="$(git rev-parse HEAD)"
+          test "$actual" = "$OPENWRT_COMMIT"
+          echo "Official OpenWrt source commit: $actual"
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android
+          sudo rm -rf /opt/ghc /usr/local/share/boost
+          df -h /
+
+      - name: Install official build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang flex bison g++ gawk gcc-multilib \
+            g++-multilib gettext git libncurses-dev libssl-dev \
+            python3 python3-setuptools python3-dev rsync swig \
+            unzip zlib1g-dev file wget curl ccache libelf-dev \
+            ecj fastjar java-propose-classpath xsltproc
+          sudo apt-get clean
+          sudo rm -rf /var/lib/apt/lists/*
+
+      - name: Load the exact official 25.12.7 feeds
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL "$OFFICIAL_BASE/feeds.buildinfo" -o feeds.conf
+          echo "$OFFICIAL_FEEDS_SHA256  feeds.conf" | sha256sum -c -
+          cat feeds.conf
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Load the exact official Filogic build configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL "$OFFICIAL_BASE/config.buildinfo" -o config.buildinfo
+          echo "$OFFICIAL_CONFIG_SHA256  config.buildinfo" | sha256sum -c -
+          cp config.buildinfo .config
+
+          # Additional packages requested for the packages variant.
+          # Replace the default dnsmasq and minimal WPA implementation.
+          packages = [
+              "luci-i18n-base-zh-cn",
+              "dnsmasq-full",
+              "mesh11sd",
+              "wpad-mbedtls",
+              "luci-ssl",
+              "luci-app-commands",
+              "luci-i18n-commands-zh-cn",
+              "ip-full",
+              "kmod-nft-bridge",
+              "vxlan",
+              "luci-app-samba4",
+              "luci-i18n-samba4-zh-cn",
+              "luci-app-mwan3",
+              "luci-i18n-mwan3-zh-cn",
+              "luci-app-p910nd",
+              "luci-i18n-p910nd-zh-cn",
+              "cfdisk",
+              "kmod-tcp-bbr",
+              "kmod-usb-net-rndis",
+              "kmod-usb3",
+              "kmod-usb-printer",
+              "ntfs-3g",
+              "usbutils",
+              "kmod-usb-storage",
+              "kmod-usb-storage-uas",
+              "kmod-usb-storage-extras",
+              "blockd",
+              "block-mount",
+              "kmod-fs-btrfs",
+              "kmod-fs-exfat",
+              "kmod-fs-ext4",
+              "kmod-fs-f2fs",
+              "kmod-fs-vfat",
+              "exfat-mkfs",
+              "exfat-fsck",
+              "dosfstools",
+              "btrfs-progs",
+              "e2fsprogs",
+              "f2fsck",
+              "mkf2fs",
+          ]
+          for package in packages:
+              set_symbol("PACKAGE_" + package, "y")
+
+          # dnsmasq-full and wpad-mbedtls replace the default variants.
+          set_symbol("PACKAGE_dnsmasq", "n")
+          set_symbol("PACKAGE_wpad-basic-mbedtls", "n")
+
+          # Keep the official configuration as the starting point. Narrow only
+          # the selected device profiles and build-all switches for RAX3000M.
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          config = Path(".config")
+          lines = config.read_text().splitlines()
+
+          def set_symbol(name, value):
+              global lines
+              pattern = re.compile(rf"^(?:CONFIG_{re.escape(name)}=.*|# CONFIG_{re.escape(name)} is not set)$")
+              replacement = f"CONFIG_{name}={value}" if value != "n" else f"# CONFIG_{name} is not set"
+              found = False
+              updated = []
+              for line in lines:
+                  if pattern.match(line):
+                      if not found:
+                          updated.append(replacement)
+                          found = True
+                  else:
+                      updated.append(line)
+              if not found:
+                  updated.append(replacement)
+              lines = updated
+
+          # ALL selects both ALL_KMODS and ALL_NONSHARED. Disable all three
+          # explicitly so Kconfig cannot re-enable the broad package builds.
+          for symbol in ("ALL", "ALL_KMODS", "ALL_NONSHARED", "TARGET_ALL_PROFILES"):
+              set_symbol(symbol, "n")
+
+          # Keep RAX3000M; disable all other selected Filogic device profiles.
+          prefix = "CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_"
+          rax = prefix + "cmcc_rax3000m"
+          for line in list(lines):
+              match = re.match(r"^(CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_[A-Za-z0-9_-]+)=y$", line)
+              if match and match.group(1) != rax:
+                  set_symbol(match.group(1).removeprefix("CONFIG_"), "n")
+
+          set_symbol("TARGET_DEVICE_mediatek_filogic_DEVICE_cmcc_rax3000m", "y")
+          config.write_text("\n".join(lines) + "\n")
+          print("Prepared official config for RAX3000M only.")
+          PY
+
+          make defconfig
+
+          # Verify the final Kconfig result, not just the pre-defconfig edits.
+          python3 - <<'PY'
+          from pathlib import Path
+
+          lines = Path(".config").read_text().splitlines()
+          enabled = {
+              line.split("=", 1)[0]
+              for line in lines
+              if line.startswith("CONFIG_") and line.endswith("=y")
+          }
+
+          required = {
+              "CONFIG_TARGET_mediatek",
+              "CONFIG_TARGET_mediatek_filogic",
+              "CONFIG_TARGET_MULTI_PROFILE",
+              "CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_cmcc_rax3000m",
+          }
+          requested_packages = [
+              "luci-i18n-base-zh-cn", "dnsmasq-full", "mesh11sd", "wpad-mbedtls",
+              "luci-ssl", "luci-app-commands", "luci-i18n-commands-zh-cn",
+              "ip-full", "kmod-nft-bridge", "vxlan", "luci-app-samba4",
+              "luci-i18n-samba4-zh-cn", "luci-app-mwan3", "luci-i18n-mwan3-zh-cn",
+              "luci-app-p910nd", "luci-i18n-p910nd-zh-cn", "cfdisk",
+              "kmod-tcp-bbr", "kmod-usb-net-rndis", "kmod-usb3",
+              "kmod-usb-printer", "ntfs-3g", "usbutils", "kmod-usb-storage",
+              "kmod-usb-storage-uas", "kmod-usb-storage-extras", "blockd",
+              "block-mount", "kmod-fs-btrfs", "kmod-fs-exfat", "kmod-fs-ext4",
+              "kmod-fs-f2fs", "kmod-fs-vfat", "exfat-mkfs", "exfat-fsck",
+              "dosfstools", "btrfs-progs", "e2fsprogs", "f2fsck", "mkf2fs",
+          ]
+          missing_packages = sorted(
+              "CONFIG_PACKAGE_" + package
+              for package in requested_packages
+              if "CONFIG_PACKAGE_" + package not in enabled
+          )
+          if missing_packages:
+              raise SystemExit(
+                  "Requested packages unavailable or not selected after defconfig: "
+                  + ", ".join(missing_packages)
+              )
+          print(f"Verified all {len(requested_packages)} requested packages are selected.")
+          disabled = {
+              "CONFIG_ALL",
+              "CONFIG_ALL_KMODS",
+              "CONFIG_ALL_NONSHARED",
+              "CONFIG_TARGET_ALL_PROFILES",
+          }
+          missing = sorted(required - enabled)
+          unexpected = sorted(disabled & enabled)
+          prefix = "CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_"
+          selected_devices = sorted(x for x in enabled if x.startswith(prefix))
+          expected_devices = [prefix + "cmcc_rax3000m"]
+
+          if missing:
+              raise SystemExit(f"Required RAX3000M config missing after defconfig: {missing}")
+          if unexpected:
+              raise SystemExit(f"Broad-build options unexpectedly enabled: {unexpected}")
+          if selected_devices != expected_devices:
+              raise SystemExit(f"Expected only RAX3000M selected; got: {selected_devices}")
+
+          print("Final .config selects RAX3000M only.")
+          print("ALL, ALL_KMODS, ALL_NONSHARED and TARGET_ALL_PROFILES are disabled.")
+          PY
+
+          grep -E '^(CONFIG_TARGET_mediatek=y|CONFIG_TARGET_mediatek_filogic=y|CONFIG_TARGET_MULTI_PROFILE=y|CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_cmcc_rax3000m=y)$' .config
+
+      - name: Remove only the 120C Hot and 125C Critical thermal trips
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          patch = Path("target/linux/mediatek/patches-6.12/117-complete-mt7981b-dtsi.patch")
+          text = patch.read_text()
+
+          blocks = {
+              "Critical 125C": (
+                  "+\t\t\t\tcpu_trip_crit: crit {\n"
+                  "+\t\t\t\t\ttemperature = <125000>;\n"
+                  "+\t\t\t\t\thysteresis = <2000>;\n"
+                  "+\t\t\t\t\ttype = \"critical\";\n"
+                  "+\t\t\t\t};\n"
+                  "+\n"
+              ),
+              "Hot 120C": (
+                  "+\t\t\t\tcpu_trip_hot: hot {\n"
+                  "+\t\t\t\t\ttemperature = <120000>;\n"
+                  "+\t\t\t\t\thysteresis = <2000>;\n"
+                  "+\t\t\t\t\ttype = \"hot\";\n"
+                  "+\t\t\t\t};\n"
+                  "+\n"
+              ),
+          }
+
+          # Refuse to proceed if the upstream patch layout has changed.
+          for name, block in blocks.items():
+              count = text.count(block)
+              if count != 1:
+                  raise SystemExit(f"{name}: expected exactly one block, found {count}")
+
+          # Remove only those added DTS blocks and keep unified-diff hunk counts valid.
+          for name, block in blocks.items():
+              pos = text.find(block)
+              hunk_start = text.rfind("@@ ", 0, pos)
+              if hunk_start < 0:
+                  raise SystemExit(f"{name}: unified-diff hunk header not found")
+
+              header_end = text.find("\n", hunk_start)
+              header = text[hunk_start:header_end]
+              match = re.match(r"^(@@ -\d+(?:,\d+)? \+\d+,)(\d+)( @@.*)$", header)
+              if not match:
+                  raise SystemExit(f"{name}: unsupported hunk header: {header}")
+
+              new_count = int(match.group(2)) - len(block.splitlines())
+              if new_count < 0:
+                  raise SystemExit(f"{name}: invalid hunk line count")
+              updated_header = match.group(1) + str(new_count) + match.group(3)
+
+              text = (
+                  text[:hunk_start]
+                  + updated_header
+                  + text[header_end:pos]
+                  + text[pos + len(block):]
+              )
+
+          for forbidden in ("cpu_trip_crit: crit", "cpu_trip_hot: hot",
+                            "temperature = <125000>;", "temperature = <120000>;"):
+              if forbidden in text:
+                  raise SystemExit(f"Thermal trip removal failed; still found: {forbidden}")
+
+          for required in (
+              "cpu_trip_active_high: active-high",
+              "cpu_trip_active_med: active-med",
+              "cpu_trip_active_low: active-low",
+              "temperature = <115000>;",
+              "temperature = <85000>;",
+              "temperature = <60000>;",
+          ):
+              if required not in text:
+                  raise SystemExit(f"Required active thermal trip missing: {required}")
+
+          patch.write_text(text)
+          print("Removed only Hot 120C and Critical 125C. Active 60/85/115C trips remain.")
+          PY
+
+      - name: Download sources
+        run: |
+          make download -j"$(nproc)" V=s
+
+      - name: Build with the official target configuration
+        run: |
+          make -j"$(nproc)" V=s
+
+      - name: Verify the official kernel ABI and RAX3000M images
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mapfile -t vermagic_files < <(
+            find build_dir/target-* -path '*/linux-mediatek_filogic/linux-*/.vermagic' -type f
+          )
+          if [ "${#vermagic_files[@]}" -ne 1 ]; then
+            echo "::error::Expected one Filogic .vermagic file, found ${#vermagic_files[@]}"
+            printf '%s\n' "${vermagic_files[@]}"
+            exit 1
+          fi
+
+          vermagic_file="${vermagic_files[0]}"
+          kernel_dir="$(dirname "$vermagic_file")"
+          config_set="$kernel_dir/.config.set"
+          test -s "$config_set"
+
+          actual_abi="$(tr -d '\r\n' < "$vermagic_file")"
+          calculated_abi="$(
+            grep '=[ym]$' "$config_set" |
+              LC_ALL=C sort |
+              ./staging_dir/host/bin/mkhash md5
+          )"
+
+          test "$actual_abi" = "$calculated_abi" || {
+            echo "::error::Generated .vermagic does not match the .config.set hash"
+            exit 1
+          }
+
+          test "$actual_abi" = "$OFFICIAL_KERNEL_ABI" || {
+            echo "::error::Kernel ABI mismatch: expected $OFFICIAL_KERNEL_ABI, got $actual_abi"
+            exit 1
+          }
+
+          echo "Kernel version expected from official kmod feed: $OFFICIAL_KERNEL_VERSION"
+          echo "Kernel ABI matches official OpenWrt 25.12.7: $actual_abi"
+
+          OUT="bin/targets/mediatek/filogic"
+          test -d "$OUT"
+          find "$OUT" -maxdepth 1 -type f -name '*cmcc_rax3000m*' -printf '%f\n' | sort
+
+          test -s "$OUT/openwrt-25.12.7-mediatek-filogic-cmcc_rax3000m-initramfs-recovery.itb"
+          test -s "$OUT/openwrt-25.12.7-mediatek-filogic-cmcc_rax3000m-squashfs-sysupgrade.itb"
+          find "$OUT" -maxdepth 1 -type f -name '*cmcc_rax3000m*emmc-gpt.bin' -print -quit | grep -q .
+
+          shopt -s nullglob
+          images=( "$OUT"/*cmcc_rax3000m* )
+          test "${#images[@]}" -gt 0
+          sha256sum "${images[@]}" > "$OUT/rax3000m-official-artifacts.sha256"
+          printf '%s\n' "$actual_abi" > "$OUT/rax3000m-kernel-abi.txt"
+
+      - name: Upload RAX3000M official-compatible packages artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: rax3000m-25.12.7-official-abi-packages-${{ github.run_number }}
+          path: |
+            bin/targets/mediatek/filogic/*cmcc_rax3000m*
+            bin/targets/mediatek/filogic/rax3000m-official-artifacts.sha256
+            bin/targets/mediatek/filogic/rax3000m-kernel-abi.txt
+            bin/targets/mediatek/filogic/openwrt-25.12.7-mediatek-filogic.manifest
+            bin/targets/mediatek/filogic/sha256sums
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
