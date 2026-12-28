@@ -165,7 +165,6 @@ jobs:
               del lines[start:end]
           p.write_text("".join(lines))
           PY
-          python3 build-control/.github/scripts/verify_config.py
           git diff --check
           python3 build-control/.github/scripts/verify_config.py
           git diff -- target/linux/mediatek/patches-6.12/117-complete-mt7981b-dtsi.patch > logs/metadata/thermal-patch.diff
