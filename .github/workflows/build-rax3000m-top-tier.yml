@@ -215,6 +215,8 @@ jobs:
       - name: Generate build summary
         if: always()
         shell: bash
+        env:
+          BUILD_STATUS: ${{ job.status }}
         run: |
           set +e
           cd openwrt
