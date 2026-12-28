@@ -30,13 +30,13 @@ jobs:
 
     steps:
       - name: Checkout build scripts
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ github.ref }}
           path: build-control
 
       - name: Checkout exact official OpenWrt source
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: openwrt/openwrt
           ref: ${{ env.OPENWRT_COMMIT }}
@@ -60,7 +60,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$OPENWRT_COMMIT"
 
       - name: Restore download cache
-        uses: actions/cache@0c45773b623bea8c8e75f6c82b208c3cf94ea4f9
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: openwrt/dl
           key: openwrt-25.12.7-${{ runner.os }}-${{ env.OPENWRT_COMMIT }}-${{ hashFiles('build-control/.github/workflows/build-rax3000m-top-tier.yml') }}
@@ -130,8 +130,6 @@ jobs:
           make defconfig
           cp .config logs/metadata/config-after.config
           diff -u logs/metadata/config-before.config .config > logs/metadata/config-diff.txt || test "$?" -eq 1
-          python3 build-control/.github/scripts/verify_config.py
-
       - name: Remove only the two requested thermal trips
         shell: bash
         run: |
@@ -169,6 +167,7 @@ jobs:
           PY
           python3 build-control/.github/scripts/verify_config.py
           git diff --check
+          python3 build-control/.github/scripts/verify_config.py
           git diff -- target/linux/mediatek/patches-6.12/117-complete-mt7981b-dtsi.patch > logs/metadata/thermal-patch.diff
 
       - name: Calculate safe parallel build jobs
@@ -227,7 +226,7 @@ jobs:
 
       - name: Upload firmware
         if: success()
-        uses: actions/upload-artifact@65c4c4a1ddee5b72f698fdd19549f0f0fb45cf08
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: rax3000m-25.12.7-top-tier-firmware-${{ github.run_number }}
           path: |
@@ -241,7 +240,7 @@ jobs:
 
       - name: Upload diagnostics
         if: always()
-        uses: actions/upload-artifact@65c4c4a1ddee5b72f698fdd19549f0f0fb45cf08
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: rax3000m-25.12.7-top-tier-logs-${{ github.run_number }}
           path: openwrt/logs/
