@@ -38,7 +38,7 @@ mkhash = Path("staging_dir/host/bin/mkhash")
 if not config_set.is_file() or not mkhash.is_file():
     raise SystemExit("missing kernel .config.set or mkhash; cannot independently recalculate ABI")
 symbols = sorted(line for line in config_set.read_text().splitlines() if line.endswith("=y") or line.endswith("=m"))
-calculated = subprocess.run([str(mkhash), "md5"], input=("\\n".join(symbols) + "\\n").encode(),
+calculated = subprocess.run([str(mkhash), "md5"], input=("\n".join(symbols) + "\n").encode(),
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True).stdout.decode().strip()
 if calculated != actual:
     raise SystemExit(f"Kernel ABI calculation mismatch: .vermagic={actual}, calculated={calculated}")
