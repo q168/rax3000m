@@ -29,20 +29,29 @@ def main():
     total = 0
     tail = bytearray()
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0)
-    with log.open("wb") as out:
-        while True:
-            chunk = proc.stdout.read(65536)
-            if not chunk:
-                break
-            total += len(chunk)
-            tail.extend(chunk)
-            if len(tail) > 16384:
-                del tail[:-16384]
-            take = min(len(chunk), max(0, allowance - written))
-            if take:
-                out.write(chunk[:take])
-                written += take
-        rc = proc.wait()
+    try:
+        with log.open("wb") as out:
+            while True:
+                chunk = proc.stdout.read(65536)
+                if not chunk:
+                    break
+                total += len(chunk)
+                tail.extend(chunk)
+                if len(tail) > 16384:
+                    del tail[:-16384]
+                take = min(len(chunk), max(0, allowance - written))
+                if take:
+                    out.write(chunk[:take])
+                    written += take
+            rc = proc.wait()
+    except KeyboardInterrupt:
+        proc.terminate()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+        raise
     budget.write_text(str(used + written) + "\n")
     truncated = total > written
     meta = log.with_suffix(log.suffix + ".meta")
