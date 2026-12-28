@@ -2,6 +2,7 @@
 """Create a compact build summary from bounded log metadata."""
 from pathlib import Path
 import sys
+import os
 
 root = Path("logs")
 out = root / "09-summary.log"
@@ -17,8 +18,10 @@ for meta in sorted(root.glob("*.log.meta")):
     rows.append(f"{name}: exit={data.get('exit_code','?')}, saved={data.get('bytes_saved','?')}, seen={data.get('bytes_seen','?')}, truncated={data.get('truncated','?')}")
     if data.get("exit_code") != "0":
         failed.append(name)
+status = os.environ.get("BUILD_STATUS", "unknown").upper()
 rows += ["", "Failed stages: " + (", ".join(failed) if failed else "none"),
-         "Result: " + ("FAILURE" if failed else "CHECK WORKFLOW VALIDATION")]
+         "GitHub job status: " + status,
+         "Result: " + ("FAILURE" if failed or status == "FAILURE" else "CHECK WORKFLOW VALIDATION")]
 out.parent.mkdir(parents=True, exist_ok=True)
 out.write_text("\n".join(rows) + "\n")
 print(out.read_text(), end="")
