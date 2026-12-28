@@ -1,10 +1,10 @@
-name: Build RAX3000M eMMC - OpenWrt 25.12.7 Official ABI
+name: Build RAX3000M eMMC - Official ABI + dnsmasq-full + wpad-mbedtls
 
 on:
   workflow_dispatch:
   push:
     branches:
-      - rax3000m-25.12.7-official
+      - rax3000m-25.12.7-dnsmasq-full-wpad-mbedtls
     paths:
       - ".github/workflows/build-rax3000m-emmc-official.yml"
 
@@ -12,12 +12,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: rax3000m-25.12.7-official-${{ github.ref }}
+  group: rax3000m-25.12.7-dnsmasq-full-wpad-mbedtls-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   build:
-    name: Official 25.12.7 config + RAX3000M thermal-trip adjustment
+    name: Official ABI + RAX3000M thermal adjustment + two package replacements
     runs-on: ubuntu-24.04
     timeout-minutes: 360
 
@@ -82,7 +82,30 @@ jobs:
           cp config.buildinfo .config
           make defconfig
 
-          # Do not add custom packages or replace the official target config.
+          # Preserve the official target configuration; replace only the two requested packages.
+          scripts/config -e CONFIG_PACKAGE_dnsmasq-full \\
+            -d CONFIG_PACKAGE_dnsmasq \\
+            -e CONFIG_PACKAGE_wpad-mbedtls \\
+            -d CONFIG_PACKAGE_wpad-basic-mbedtls
+          make defconfig
+
+          for option in \\
+            'CONFIG_PACKAGE_dnsmasq-full=y' \\
+            'CONFIG_PACKAGE_wpad-mbedtls=y'; do
+            grep -Fxq "$option" .config || {
+              echo "::error::Requested package missing from .config: $option"
+              exit 1
+            }
+          done
+          for option in \\
+            'CONFIG_PACKAGE_dnsmasq=y' \\
+            'CONFIG_PACKAGE_wpad-basic-mbedtls=y'; do
+            if grep -Fxq "$option" .config; then
+              echo "::error::Default package must be disabled: $option"
+              exit 1
+            fi
+          done
+          echo "Verified package replacements: dnsmasq-full and wpad-mbedtls only."
           for option in \
             'CONFIG_TARGET_mediatek=y' \
             'CONFIG_TARGET_mediatek_filogic=y' \
@@ -181,6 +204,12 @@ jobs:
           print("Removed only Hot 120C and Critical 125C. Active 60/85/115C trips remain.")
           PY
 
+      - name: Verify selected package configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          grep -E '^CONFIG_PACKAGE_(dnsmasq-full|dnsmasq|wpad-mbedtls|wpad-basic-mbedtls)=' .config || true
+
       - name: Download sources
         run: |
           make download -j"$(nproc)" V=s
@@ -188,6 +217,19 @@ jobs:
       - name: Build with the official target configuration
         run: |
           make -j"$(nproc)" V=s
+
+      - name: Verify the two requested packages are in the image manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          MANIFEST="bin/targets/mediatek/filogic/openwrt-25.12.7-mediatek-filogic.manifest"
+          test -s "$MANIFEST"
+          grep -Eq '^dnsmasq-full - ' "$MANIFEST"
+          grep -Eq '^wpad-mbedtls - ' "$MANIFEST"
+          if grep -Eq '^(dnsmasq|wpad-basic-mbedtls) - ' "$MANIFEST"; then
+            echo "::error::A default package slated for replacement is still in the image manifest"
+            exit 1
+          fi
 
       - name: Verify the official kernel ABI and RAX3000M images
         shell: bash
