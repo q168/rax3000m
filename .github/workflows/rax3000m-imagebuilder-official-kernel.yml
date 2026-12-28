@@ -1,4 +1,4 @@
-name: RAX3000M image-only build using official kernel packages
+name: RAX3000M ImageBuilder stock-DTB control (not thermal-compliant)
 
 on:
   push:
@@ -62,7 +62,11 @@ jobs:
           make info | tee ../imagebuilder-profiles.txt
           grep -Fq 'cmcc_rax3000m' ../imagebuilder-profiles.txt
 
-      - name: Build only the RAX3000M image from official packages
+      - name: Mark this as a stock-DTB control only
+        run: |
+          echo "::warning::Official ImageBuilder carries the release DTB. It does NOT include the RAX3000M 120C/125C thermal-trip removal and its images are comparison artifacts only, not valid firmware for the requested configuration."
+
+      - name: Build stock-DTB control image only (not final firmware)
         working-directory: imagebuilder
         shell: bash
         run: |
@@ -84,7 +88,7 @@ jobs:
       - name: Upload RAX3000M image-only artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: rax3000m-imagebuilder-official-kernel-${{ github.run_number }}
+          name: rax3000m-imagebuilder-stock-dtb-control-not-final-${{ github.run_number }}
           path: |
             imagebuilder/bin/targets/mediatek/filogic/*cmcc_rax3000m*
             imagebuilder/bin/targets/mediatek/filogic/rax3000m-imagebuilder.sha256
