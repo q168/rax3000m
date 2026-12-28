@@ -48,6 +48,8 @@ jobs:
           URL="$BASE/kmods/$KERNEL-$ABI/Packages.gz"
           curl -fL "$URL" -o Packages.gz
           gzip -t Packages.gz
+          grep -Fq "$KERNEL-$ABI" imagebuilder/repositories.conf
+          echo "ImageBuilder repository is pinned to the expected official kmods ABI."
           echo "Official kernel feed exists: $URL"
           echo "Expected kernel version: $KERNEL"
           echo "Expected kernel ABI: $ABI"
