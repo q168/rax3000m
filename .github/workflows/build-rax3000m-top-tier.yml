@@ -59,6 +59,12 @@ jobs:
           } > logs/00-environment.log
           test "$(git rev-parse HEAD)" = "$OPENWRT_COMMIT"
 
+      - name: Test bounded log capture
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 build-control/.github/scripts/test_log_capture.py
+
       - name: Restore download cache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
