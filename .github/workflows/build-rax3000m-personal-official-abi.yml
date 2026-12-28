@@ -2,6 +2,11 @@ name: RAX3000M personal build (OpenWrt 25.12.7 official ABI)
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - rax3000m-25.12.7-personal-official-abi
+    paths:
+      - .github/workflows/build-rax3000m-personal-official-abi.yml
 
 permissions:
   contents: read
