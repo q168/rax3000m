@@ -4,6 +4,7 @@ from pathlib import Path
 import hashlib
 import os
 import re
+import subprocess
 
 out = Path("bin/targets/mediatek/filogic")
 expected_abi = os.environ["OFFICIAL_ABI"]
@@ -31,6 +32,16 @@ vermagic = list(Path("build_dir").glob("target-*/linux-mediatek_filogic/linux-*/
 if len(vermagic) != 1:
     raise SystemExit(f"expected one kernel .vermagic, found {len(vermagic)}")
 actual = vermagic[0].read_text().strip()
+kernel_dir = vermagic[0].parent
+config_set = kernel_dir / ".config.set"
+mkhash = Path("staging_dir/host/bin/mkhash")
+if not config_set.is_file() or not mkhash.is_file():
+    raise SystemExit("missing kernel .config.set or mkhash; cannot independently recalculate ABI")
+symbols = sorted(line for line in config_set.read_text().splitlines() if line.endswith("=y") or line.endswith("=m"))
+calculated = subprocess.run([str(mkhash), "md5"], input=("\\n".join(symbols) + "\\n").encode(),
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True).stdout.decode().strip()
+if calculated != actual:
+    raise SystemExit(f"Kernel ABI calculation mismatch: .vermagic={actual}, calculated={calculated}")
 if actual != expected_abi:
     raise SystemExit(f"Kernel ABI mismatch: expected {expected_abi}, got {actual}")
 files = sorted(set(required + gpt))
