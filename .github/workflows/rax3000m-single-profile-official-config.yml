@@ -186,6 +186,41 @@ jobs:
           echo "Official kernel version: $KERNEL_VERSION"
           echo "Verified official kernel ABI: $actual"
 
+          # Inspect the compiled device tree: patch-text checks alone are insufficient.
+          mapfile -t dtbs < <(find build_dir bin/targets -type f -iname '*rax3000m*.dtb' 2>/dev/null | sort -u)
+          if [ "${#dtbs[@]}" -eq 0 ]; then
+            echo "::error::No RAX3000M DTB found; refusing to claim the thermal change was built."
+            exit 1
+          fi
+          test -x ./staging_dir/host/bin/dtc
+          for dtb in "${dtbs[@]}"; do
+            dts="$(mktemp)"
+            ./staging_dir/host/bin/dtc -I dtb -O dts "$dtb" > "$dts"
+            python3 - "$dts" <<'PY'
+          import re, sys
+          from pathlib import Path
+          s = Path(sys.argv[1]).read_text()
+          for forbidden in ("cpu_trip_hot", "cpu_trip_crit"):
+              if forbidden in s:
+                  raise SystemExit(f"Compiled DTB still contains {forbidden}")
+          temps = set()
+          for value in re.findall(r"temperature\\s*=\\s*<([^>]+)>", s):
+              for token in value.split():
+                  try:
+                      temps.add(int(token, 0))
+                  except ValueError:
+                      pass
+          for required in (60000, 85000, 115000):
+              if required not in temps:
+                  raise SystemExit(f"Compiled DTB missing active trip {required}")
+          for forbidden in (120000, 125000):
+              if forbidden in temps:
+                  raise SystemExit(f"Compiled DTB still contains forbidden trip {forbidden}")
+          print("Compiled DTB verified: active 60/85/115C retained; 120/125C absent.")
+          PY
+            rm -f "$dts"
+          done
+
           OUT=bin/targets/mediatek/filogic
           test -s "$OUT/openwrt-25.12.7-mediatek-filogic-cmcc_rax3000m-initramfs-recovery.itb"
           test -s "$OUT/openwrt-25.12.7-mediatek-filogic-cmcc_rax3000m-squashfs-sysupgrade.itb"
