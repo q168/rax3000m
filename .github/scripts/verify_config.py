@@ -1,25 +1,55 @@
 #!/usr/bin/env python3
-"""Fail closed unless the intended package and thermal edits are present."""
+"""Fail closed unless only the intended package and thermal edits are present."""
 from pathlib import Path
-import sys
 
-cfg = Path(".config").read_text().splitlines()
-required = {
-    "CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_cmcc_rax3000m=y",
-    "CONFIG_PACKAGE_dnsmasq-full=y",
-    "CONFIG_PACKAGE_wpad-mbedtls=y",
+cfg_path = Path(".config")
+before_path = Path("logs/metadata/config-before.config")
+if not before_path.is_file():
+    raise SystemExit("missing official post-defconfig baseline")
+before = before_path.read_text().splitlines()
+after = cfg_path.read_text().splitlines()
+
+def values(lines):
+    result = {}
+    for line in lines:
+        if line.startswith("CONFIG_") and "=" in line:
+            key, value = line.split("=", 1)
+            result[key] = value
+        elif line.startswith("# CONFIG_") and line.endswith(" is not set"):
+            result[line[2:-11]] = "n"
+    return result
+
+old, new = values(before), values(after)
+allowed = {
+    "CONFIG_PACKAGE_dnsmasq",
+    "CONFIG_PACKAGE_dnsmasq-full",
+    "CONFIG_PACKAGE_wpad-basic-mbedtls",
+    "CONFIG_PACKAGE_wpad-mbedtls",
 }
-for item in required:
-    if item not in cfg:
-        raise SystemExit(f"missing config symbol: {item}")
-for item in ("CONFIG_PACKAGE_dnsmasq=y", "CONFIG_PACKAGE_wpad-basic-mbedtls=y"):
-    if item in cfg:
-        raise SystemExit(f"forbidden config symbol: {item}")
+changed = {key for key in set(old) | set(new) if old.get(key) != new.get(key)}
+unexpected = changed - allowed
+if unexpected:
+    raise SystemExit("unexpected .config changes: " + ", ".join(sorted(unexpected)))
+
+required = {
+    "CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_cmcc_rax3000m": "y",
+    "CONFIG_PACKAGE_dnsmasq-full": "y",
+    "CONFIG_PACKAGE_wpad-mbedtls": "y",
+}
+for key, value in required.items():
+    if new.get(key) != value:
+        raise SystemExit(f"required config mismatch: {key}={value}, got {new.get(key)}")
+for key in ("CONFIG_PACKAGE_dnsmasq", "CONFIG_PACKAGE_wpad-basic-mbedtls"):
+    if new.get(key, "n") != "n":
+        raise SystemExit(f"forbidden package remains enabled: {key}")
+
 patch = Path("target/linux/mediatek/patches-6.12/117-complete-mt7981b-dtsi.patch").read_text()
-for forbidden in ("cpu_trip_crit: crit", "cpu_trip_hot: hot", "temperature = <125000>;", "temperature = <120000>;"):
+for forbidden in ("cpu_trip_crit: crit", "cpu_trip_hot: hot",
+                  "temperature = <125000>;", "temperature = <120000>;"):
     if forbidden in patch:
         raise SystemExit(f"thermal trip remains: {forbidden}")
-for required_text in ("temperature = <60000>;", "temperature = <85000>;", "temperature = <115000>;"):
+for required_text in ("temperature = <60000>;", "temperature = <85000>;",
+                       "temperature = <115000>;"):
     if required_text not in patch:
         raise SystemExit(f"required thermal trip missing: {required_text}")
-print("Configuration and thermal patch checks passed.")
+print("Configuration diff and thermal trip checks passed.")
