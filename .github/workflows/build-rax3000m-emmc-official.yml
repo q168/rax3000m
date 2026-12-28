@@ -104,7 +104,7 @@ jobs:
           ]
           for symbol, value in replacements.items():
               lines.append(f"{symbol}={value}" if value else f"# {symbol} is not set")
-          config.write_text("\\n".join(lines) + "\\n")
+          config.write_text("\n".join(lines) + "\n")
           PY
           make defconfig
 
