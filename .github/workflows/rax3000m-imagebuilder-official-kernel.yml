@@ -1,0 +1,93 @@
+name: RAX3000M image-only build using official kernel packages
+
+on:
+  push:
+    branches:
+      - test/rax3000m-imagebuilder-official-kernel
+    paths:
+      - ".github/workflows/rax3000m-imagebuilder-official-kernel.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rax3000m-imagebuilder-official-kernel
+  cancel-in-progress: true
+
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      BASE: https://downloads.openwrt.org/releases/25.12.7/targets/mediatek/filogic
+      ABI: d8fec27422a1f85c9ef6749beff86102
+      KERNEL: 6.12.122-1
+      IB_SHA256: b858d8c0d7d9dce0dd36c462de5c8663729348df3b1e9fb64fe76ce4bda7d632
+    steps:
+      - name: Install ImageBuilder host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends zstd xz-utils
+          sudo rm -rf /var/lib/apt/lists/*
+
+      - name: Download and verify official ImageBuilder
+        shell: bash
+        run: |
+          set -euo pipefail
+          FILE=openwrt-imagebuilder-25.12.7-mediatek-filogic.Linux-x86_64.tar.zst
+          curl -fL "$BASE/$FILE" -o "$FILE"
+          echo "$IB_SHA256  $FILE" | sha256sum -c -
+          mkdir imagebuilder
+          tar --zstd -xf "$FILE" -C imagebuilder --strip-components=1
+
+      - name: Verify official kernel module feed ABI
+        shell: bash
+        run: |
+          set -euo pipefail
+          URL="$BASE/kmods/$KERNEL-$ABI/Packages.gz"
+          curl -fL "$URL" -o Packages.gz
+          gzip -t Packages.gz
+          echo "Official kernel feed exists: $URL"
+          echo "Expected kernel version: $KERNEL"
+          echo "Expected kernel ABI: $ABI"
+
+      - name: Verify RAX3000M ImageBuilder profile
+        working-directory: imagebuilder
+        shell: bash
+        run: |
+          set -euo pipefail
+          make info | tee ../imagebuilder-profiles.txt
+          grep -Fq 'cmcc_rax3000m' ../imagebuilder-profiles.txt
+
+      - name: Build only the RAX3000M image from official packages
+        working-directory: imagebuilder
+        shell: bash
+        run: |
+          set -euo pipefail
+          /usr/bin/time -v make image PROFILE="cmcc_rax3000m" V=s
+
+      - name: Verify image output and official package feed
+        working-directory: imagebuilder
+        shell: bash
+        run: |
+          set -euo pipefail
+          OUT=bin/targets/mediatek/filogic
+          test -d "$OUT"
+          find "$OUT" -maxdepth 1 -type f -name '*cmcc_rax3000m*' -printf '%f\n' | sort
+          find "$OUT" -maxdepth 1 -type f -name '*cmcc_rax3000m*squashfs-sysupgrade.itb' -print -quit | grep -q .
+          find "$OUT" -maxdepth 1 -type f -name '*cmcc_rax3000m*' -print0 | xargs -0 sha256sum > "$OUT/rax3000m-imagebuilder.sha256"
+          printf 'Expected official kernel ABI feed: %s\nExpected kernel version: %s\n' "$ABI" "$KERNEL" > "$OUT/official-kernel-feed.txt"
+
+      - name: Upload RAX3000M image-only artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: rax3000m-imagebuilder-official-kernel-${{ github.run_number }}
+          path: |
+            imagebuilder/bin/targets/mediatek/filogic/*cmcc_rax3000m*
+            imagebuilder/bin/targets/mediatek/filogic/rax3000m-imagebuilder.sha256
+            imagebuilder/bin/targets/mediatek/filogic/official-kernel-feed.txt
+            imagebuilder-profiles.txt
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
