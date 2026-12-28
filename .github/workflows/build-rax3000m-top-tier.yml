@@ -95,18 +95,18 @@ jobs:
           mkdir -p logs/metadata
           curl -fsSL "$OFFICIAL_BASE/feeds.buildinfo" -o feeds.conf
           echo "$FEEDS_SHA256  feeds.conf" | sha256sum -c -
-          python3 build-control/.github/scripts/log_capture.py \
+          python3 ../build-control/.github/scripts/log_capture.py \
             --log logs/03-feeds.log --max-bytes 10485760 \
             --budget-file logs/.budget --total-limit "$LOG_TOTAL_LIMIT" \
             -- ./scripts/feeds update -a
-          python3 build-control/.github/scripts/log_capture.py \
+          python3 ../build-control/.github/scripts/log_capture.py \
             --log logs/03-feeds-install.log --max-bytes 10485760 \
             --budget-file logs/.budget --total-limit "$LOG_TOTAL_LIMIT" \
             -- ./scripts/feeds install -a
           curl -fsSL "$OFFICIAL_BASE/config.buildinfo" -o config.buildinfo
           echo "$CONFIG_SHA256  config.buildinfo" | sha256sum -c -
           cp config.buildinfo .config
-          python3 build-control/.github/scripts/log_capture.py \
+          python3 ../build-control/.github/scripts/log_capture.py \
             --log logs/04-config.log --max-bytes 10485760 \
             --budget-file logs/.budget --total-limit "$LOG_TOTAL_LIMIT" \
             -- make defconfig
@@ -172,7 +172,7 @@ jobs:
           p.write_text("".join(lines))
           PY
           git diff --check
-          python3 build-control/.github/scripts/verify_config.py
+          python3 ../build-control/.github/scripts/verify_config.py
           git diff -- target/linux/mediatek/patches-6.12/117-complete-mt7981b-dtsi.patch > logs/metadata/thermal-patch.diff
 
       - name: Calculate safe parallel build jobs
@@ -195,7 +195,7 @@ jobs:
         run: |
           set -euo pipefail
           cd openwrt
-          python3 build-control/.github/scripts/log_capture.py \
+          python3 ../build-control/.github/scripts/log_capture.py \
             --log logs/06-download.log --max-bytes 10485760 \
             --budget-file logs/.budget --total-limit "$LOG_TOTAL_LIMIT" \
             -- make download -j"${{ steps.jobs.outputs.jobs }}"
@@ -205,7 +205,7 @@ jobs:
         run: |
           set -euo pipefail
           cd openwrt
-          python3 build-control/.github/scripts/log_capture.py \
+          python3 ../build-control/.github/scripts/log_capture.py \
             --log logs/07-build.log --max-bytes 52428800 \
             --budget-file logs/.budget --total-limit "$LOG_TOTAL_LIMIT" \
             -- make -j"${{ steps.jobs.outputs.jobs }}" V=s
@@ -215,7 +215,7 @@ jobs:
         run: |
           set -euo pipefail
           cd openwrt
-          python3 build-control/.github/scripts/verify_firmware.py
+          python3 ../build-control/.github/scripts/verify_firmware.py
           cp bin/targets/mediatek/filogic/rax3000m-kernel-abi.txt logs/metadata/kernel-abi.txt
 
       - name: Generate build summary
@@ -226,7 +226,7 @@ jobs:
         run: |
           set +e
           cd openwrt
-          python3 build-control/.github/scripts/summarize_logs.py
+          python3 ../build-control/.github/scripts/summarize_logs.py
           rc=$?
           du -ah logs 2>/dev/null | sort -h > logs/metadata/log-sizes.txt || true
           exit 0
