@@ -21,7 +21,7 @@ for meta in sorted(root.glob("*.log.meta")):
 status = os.environ.get("BUILD_STATUS", "unknown").upper()
 rows += ["", "Failed stages: " + (", ".join(failed) if failed else "none"),
          "GitHub job status: " + status,
-         "Result: " + ("FAILURE" if failed or status == "FAILURE" else "CHECK WORKFLOW VALIDATION")]
+         "Result: " + ("FAILURE" if failed or status == "FAILURE" else ("SUCCESS" if status == "SUCCESS" else "CHECK WORKFLOW VALIDATION"))]
 out.parent.mkdir(parents=True, exist_ok=True)
 out.write_text("\n".join(rows) + "\n")
 print(out.read_text(), end="")
