@@ -1,4 +1,4 @@
-name: Build RAX3000M eMMC - OpenWrt 25.12.7 + 40 packages
+name: Build RAX3000M eMMC - OpenWrt 25.12.7 + dnsmasq-full + wpad-mbedtls
 
 on:
   workflow_dispatch:
@@ -12,7 +12,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: rax3000m-25.12.7-40pkgs-${{ github.ref }}
+  group: rax3000m-25.12.7-2pkgs-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -96,49 +96,11 @@ jobs:
           done
 
           cat > requested-packages.txt <<'PACKAGES'
-          luci-i18n-base-zh-cn
           dnsmasq-full
-          mesh11sd
           wpad-mbedtls
-          luci-ssl
-          luci-app-commands
-          luci-i18n-commands-zh-cn
-          ip-full
-          kmod-nft-bridge
-          vxlan
-          luci-app-samba4
-          luci-i18n-samba4-zh-cn
-          luci-app-mwan3
-          luci-i18n-mwan3-zh-cn
-          luci-app-p910nd
-          luci-i18n-p910nd-zh-cn
-          cfdisk
-          kmod-tcp-bbr
-          kmod-usb-net-rndis
-          kmod-usb3
-          kmod-usb-printer
-          ntfs-3g
-          usbutils
-          kmod-usb-storage
-          kmod-usb-storage-uas
-          kmod-usb-storage-extras
-          blockd
-          block-mount
-          kmod-fs-btrfs
-          kmod-fs-exfat
-          kmod-fs-ext4
-          kmod-fs-f2fs
-          kmod-fs-vfat
-          exfat-mkfs
-          exfat-fsck
-          dosfstools
-          btrfs-progs
-          e2fsprogs
-          f2fsck
-          mkf2fs
           PACKAGES
 
-          expected_count=40
+          expected_count=2
           actual_count="$(grep -cve '^[[:space:]]*$' requested-packages.txt)"
           test "$actual_count" -eq "$expected_count" || {
             echo "::error::Expected 40 requested packages, found $actual_count"
@@ -183,7 +145,7 @@ jobs:
             fi
           done
 
-          echo "All 40 requested packages are selected in the resolved .config."
+          echo "Both requested replacement packages are selected in the resolved .config."
           grep '^CONFIG_PACKAGE_.*=y$' .config | sort > selected-packages-config.txt
 
       - name: Remove only 120C Hot and 125C Critical thermal trips
@@ -263,11 +225,11 @@ jobs:
           done < requested-packages.txt
 
           if (( ${#missing[@]} )); then
-            printf '::error::Packages selected but absent from final image manifest:\n'
+            printf '::error::Requested replacement packages selected but absent from final image manifest:\n'
             printf ' - %s\n' "${missing[@]}"
             exit 1
           fi
-          echo "Verified all 40 requested packages in the final image manifest."
+          echo "Verified both requested replacement packages in the final image manifest."
 
           mapfile -t vermagic_files < <(find build_dir/target-* -path '*/linux-mediatek_filogic/linux-*/.vermagic' -type f)
           if [ "${#vermagic_files[@]}" -ne 1 ]; then
@@ -297,12 +259,12 @@ jobs:
           shopt -s nullglob
           images=( "$OUT"/*cmcc_rax3000m* )
           test "${#images[@]}" -gt 0
-          sha256sum "${images[@]}" > "$OUT/rax3000m-40pkgs-artifacts.sha256"
+          sha256sum "${images[@]}" > "$OUT/rax3000m-2pkgs-artifacts.sha256"
           printf '%s\n' "$actual_abi" > "$OUT/rax3000m-kernel-abi.txt"
-          cp requested-packages.txt "$OUT/rax3000m-requested-packages.txt"
-          cp selected-packages-config.txt "$OUT/rax3000m-selected-packages-config.txt"
+          cp requested-packages.txt "$OUT/rax3000m-requested-replacement-packages.txt"
+          cp selected-packages-config.txt "$OUT/rax3000m-selected-replacement-packages-config.txt"
 
-      - name: Upload RAX3000M 40-package firmware artifacts
+      - name: Upload RAX3000M two-replacement-package firmware artifacts
         uses: actions/upload-artifact@v4
         with:
           name: rax3000m-25.12.7-40pkgs-${{ github.run_number }}
