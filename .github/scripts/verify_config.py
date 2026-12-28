@@ -20,11 +20,30 @@ def values(lines):
     return result
 
 old, new = values(before), values(after)
+# Direct selections plus the exact dependency closure observed after running
+# OpenWrt 25.12.7 make defconfig for these two package substitutions.
+# Keep this allowlist explicit: do not blanket-allow all package symbols.
 allowed = {
     "CONFIG_PACKAGE_dnsmasq",
     "CONFIG_PACKAGE_dnsmasq-full",
     "CONFIG_PACKAGE_wpad-basic-mbedtls",
     "CONFIG_PACKAGE_wpad-mbedtls",
+    "CONFIG_PACKAGE_dnsmasq_full_auth",
+    "CONFIG_PACKAGE_dnsmasq_full_broken_rtc",
+    "CONFIG_PACKAGE_dnsmasq_full_conntrack",
+    "CONFIG_PACKAGE_dnsmasq_full_dhcp",
+    "CONFIG_PACKAGE_dnsmasq_full_dhcpv6",
+    "CONFIG_PACKAGE_dnsmasq_full_dnssec",
+    "CONFIG_PACKAGE_dnsmasq_full_ipset",
+    "CONFIG_PACKAGE_dnsmasq_full_nftset",
+    "CONFIG_PACKAGE_dnsmasq_full_noid",
+    "CONFIG_PACKAGE_dnsmasq_full_tftp",
+    "CONFIG_PACKAGE_kmod-nf-conntrack-netlink",
+    "CONFIG_PACKAGE_libgmp",
+    "CONFIG_PACKAGE_libnetfilter-conntrack",
+    "CONFIG_PACKAGE_libnettle",
+    "CONFIG_PACKAGE_libnfnetlink",
+    "CONFIG_LIBNETTLE_MINI",
 }
 changed = {key for key in set(old) | set(new) if old.get(key) != new.get(key)}
 unexpected = changed - allowed
