@@ -83,22 +83,22 @@ jobs:
           make defconfig
 
           # Preserve the official target configuration; replace only the two requested packages.
-          scripts/config -e CONFIG_PACKAGE_dnsmasq-full \\
-            -d CONFIG_PACKAGE_dnsmasq \\
-            -e CONFIG_PACKAGE_wpad-mbedtls \\
+          scripts/config -e CONFIG_PACKAGE_dnsmasq-full \
+            -d CONFIG_PACKAGE_dnsmasq \
+            -e CONFIG_PACKAGE_wpad-mbedtls \
             -d CONFIG_PACKAGE_wpad-basic-mbedtls
           make defconfig
 
-          for option in \\
-            'CONFIG_PACKAGE_dnsmasq-full=y' \\
+          for option in \
+            'CONFIG_PACKAGE_dnsmasq-full=y' \
             'CONFIG_PACKAGE_wpad-mbedtls=y'; do
             grep -Fxq "$option" .config || {
               echo "::error::Requested package missing from .config: $option"
               exit 1
             }
           done
-          for option in \\
-            'CONFIG_PACKAGE_dnsmasq=y' \\
+          for option in \
+            'CONFIG_PACKAGE_dnsmasq=y' \
             'CONFIG_PACKAGE_wpad-basic-mbedtls=y'; do
             if grep -Fxq "$option" .config; then
               echo "::error::Default package must be disabled: $option"
