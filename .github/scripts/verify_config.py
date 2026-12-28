@@ -58,9 +58,13 @@ required = {
 for key, value in required.items():
     if new.get(key) != value:
         raise SystemExit(f"required config mismatch: {key}={value}, got {new.get(key)}")
+# OpenWrt package variants use tristate symbols: "y" is selected for
+# inclusion in the firmware image, while "m" is built as a standalone package.
+# The default dnsmasq and wpad-basic variants may therefore remain at "m"
+# after their replacement variants are selected; reject only image selection.
 for key in ("CONFIG_PACKAGE_dnsmasq", "CONFIG_PACKAGE_wpad-basic-mbedtls"):
-    if new.get(key, "n") != "n":
-        raise SystemExit(f"forbidden package remains enabled: {key}")
+    if new.get(key, "n") == "y":
+        raise SystemExit(f"forbidden package remains selected for the image: {key}")
 
 patch = Path("target/linux/mediatek/patches-6.12/117-complete-mt7981b-dtsi.patch").read_text()
 for forbidden in ("cpu_trip_crit: crit", "cpu_trip_hot: hot",
