@@ -98,7 +98,7 @@ jobs:
           grep -Fxq 'CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_cmcc_rax3000m=y' .config
           grep -Fxq 'CONFIG_ALL_KMODS=y' .config
           grep -Fxq 'CONFIG_ALL_NONSHARED=y' .config
-          if grep -E '^CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_.*=y$' .config | grep -vF "$keep"; then
+          if grep -E '^CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_.*=y$' .config | grep -vF 'CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_cmcc_rax3000m=y'; then
             echo "::error::A non-RAX3000M device profile remains enabled"
             exit 1
           fi
