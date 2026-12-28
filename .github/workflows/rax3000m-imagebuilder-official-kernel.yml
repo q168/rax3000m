@@ -45,12 +45,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          URL="$BASE/kmods/$KERNEL-$ABI/Packages.gz"
-          curl -fL "$URL" -o Packages.gz
-          gzip -t Packages.gz
+          URL="$BASE/kmods/$KERNEL-$ABI"
+          curl -fL "$URL/index.json" -o kmods-index.json
+          curl -fL "$URL/Packages.manifest" -o kmods-Packages.manifest
+          test -s kmods-index.json
+          test -s kmods-Packages.manifest
+          python3 -m json.tool kmods-index.json >/dev/null
           grep -Fq "$KERNEL-$ABI" imagebuilder/repositories.conf
           echo "ImageBuilder repository is pinned to the expected official kmods ABI."
-          echo "Official kernel feed exists: $URL"
+          echo "Official APK kernel feed exists: $URL"
+          echo "Verified index.json and Packages.manifest."
           echo "Expected kernel version: $KERNEL"
           echo "Expected kernel ABI: $ABI"
 
