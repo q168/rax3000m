@@ -44,7 +44,9 @@ if calculated != actual:
     raise SystemExit(f"Kernel ABI calculation mismatch: .vermagic={actual}, calculated={calculated}")
 if actual != expected_abi:
     raise SystemExit(f"Kernel ABI mismatch: expected {expected_abi}, got {actual}")
-files = sorted(set(required + gpt))
+files = sorted(p for p in out.glob("*cmcc_rax3000m*") if p.is_file())
+if not files:
+    raise SystemExit("no CMCC RAX3000M output files found")
 sums = out / "rax3000m-sha256sums.txt"
 with sums.open("w") as f:
     for p in files:
