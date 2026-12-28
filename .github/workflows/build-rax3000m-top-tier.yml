@@ -1,0 +1,250 @@
+name: RAX3000M 25.12.7 top-tier build
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - rax3000m-25.12.7-top-tier
+    paths:
+      - .github/workflows/build-rax3000m-top-tier.yml
+      - .github/scripts/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rax3000m-top-tier-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    env:
+      OPENWRT_COMMIT: 9b2171e9c4934faed2e074f9075c26686b55b505
+      OFFICIAL_BASE: https://downloads.openwrt.org/releases/25.12.7/targets/mediatek/filogic
+      CONFIG_SHA256: 3ab7e73785f2f4e03ab58a94e411a3fd7a4e1f0cb23e543903bdb046d5cd8c69
+      FEEDS_SHA256: 4b47151d04dfea98dcd5419f23804d686f2a4c2ed25983df9d736e50ebc97e77
+      OFFICIAL_ABI: d8fec27422a1f85c9ef6749beff86102
+      LOG_TOTAL_LIMIT: "125829120"
+
+    steps:
+      - name: Checkout build scripts
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.ref }}
+          path: build-control
+
+      - name: Checkout exact official OpenWrt source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: openwrt/openwrt
+          ref: ${{ env.OPENWRT_COMMIT }}
+          fetch-depth: 1
+          path: openwrt
+
+      - name: Initialize log budget and record environment
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd openwrt
+          mkdir -p logs
+          printf '0\n' > logs/.budget
+          {
+            echo "UTC: $(date -u +%FT%TZ)"
+            echo "Runner: $RUNNER_OS"
+            echo "CPU cores: $(nproc)"
+            echo "Memory available MB: $(awk '/MemAvailable/ {print int($2/1024)}' /proc/meminfo)"
+            echo "Source commit: $(git rev-parse HEAD)"
+          } > logs/00-environment.log
+          test "$(git rev-parse HEAD)" = "$OPENWRT_COMMIT"
+
+      - name: Restore download cache
+        uses: actions/cache@0c45773b623bea8c8e75f6c82b208c3cf94ea4f9
+        with:
+          path: openwrt/dl
+          key: openwrt-25.12.7-${{ runner.os }}-${{ env.OPENWRT_COMMIT }}-${{ hashFiles('build-control/.github/workflows/build-rax3000m-top-tier.yml') }}
+          restore-keys: |
+            openwrt-25.12.7-${{ runner.os }}-${{ env.OPENWRT_COMMIT }}-
+
+      - name: Install build dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd openwrt
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang flex bison g++ gawk gcc-multilib g++-multilib \
+            gettext git libncurses-dev libssl-dev python3 python3-setuptools \
+            python3-dev rsync swig unzip zlib1g-dev file wget curl \
+            libelf-dev ecj fastjar java-propose-classpath xsltproc
+          sudo apt-get clean
+          sudo rm -rf /var/lib/apt/lists/*
+
+      - name: Load and verify official feeds and device config
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd openwrt
+          mkdir -p logs/metadata
+          curl -fsSL "$OFFICIAL_BASE/feeds.buildinfo" -o feeds.conf
+          echo "$FEEDS_SHA256  feeds.conf" | sha256sum -c -
+          python3 build-control/.github/scripts/log_capture.py \
+            --log logs/03-feeds.log --max-bytes 10485760 \
+            --budget-file logs/.budget --total-limit "$LOG_TOTAL_LIMIT" \
+            -- ./scripts/feeds update -a
+          python3 build-control/.github/scripts/log_capture.py \
+            --log logs/03-feeds-install.log --max-bytes 10485760 \
+            --budget-file logs/.budget --total-limit "$LOG_TOTAL_LIMIT" \
+            -- ./scripts/feeds install -a
+          curl -fsSL "$OFFICIAL_BASE/config.buildinfo" -o config.buildinfo
+          echo "$CONFIG_SHA256  config.buildinfo" | sha256sum -c -
+          cp config.buildinfo .config
+          python3 build-control/.github/scripts/log_capture.py \
+            --log logs/04-config.log --max-bytes 10485760 \
+            --budget-file logs/.budget --total-limit "$LOG_TOTAL_LIMIT" \
+            -- make defconfig
+          cp .config logs/metadata/config-before.config
+
+      - name: Apply the two package substitutions
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd openwrt
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path(".config")
+          lines = p.read_text().splitlines()
+          symbols = {
+              "CONFIG_PACKAGE_dnsmasq-full": "y",
+              "CONFIG_PACKAGE_dnsmasq": None,
+              "CONFIG_PACKAGE_wpad-mbedtls": "y",
+              "CONFIG_PACKAGE_wpad-basic-mbedtls": None,
+          }
+          prefixes = tuple(f"{k}=" for k in symbols)
+          unset = tuple(f"# {k} is not set" for k in symbols)
+          lines = [x for x in lines if not x.startswith(prefixes + unset)]
+          lines += [f"{k}={v}" if v else f"# {k} is not set" for k, v in symbols.items()]
+          p.write_text("\n".join(lines) + "\n")
+          PY
+          make defconfig
+          cp .config logs/metadata/config-after.config
+          diff -u logs/metadata/config-before.config .config > logs/metadata/config-diff.txt || test "$?" -eq 1
+          python3 build-control/.github/scripts/verify_config.py
+
+      - name: Remove only the two requested thermal trips
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd openwrt
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          p = Path("target/linux/mediatek/patches-6.12/117-complete-mt7981b-dtsi.patch")
+          lines = p.read_text().splitlines(keepends=True)
+          targets = ("cpu_trip_crit: crit {", "cpu_trip_hot: hot {")
+          removed = 0
+          for target in targets:
+              starts = [i for i, line in enumerate(lines) if target in line]
+              if len(starts) != 1:
+                  raise SystemExit(f"{target}: expected exactly one block, got {len(starts)}")
+              start = starts[0]
+              end = start
+              while end < len(lines) and "};" not in lines[end]:
+                  end += 1
+              if end == len(lines):
+                  raise SystemExit(f"unterminated block: {target}")
+              end += 1
+              if end < len(lines) and lines[end].strip() == "+":
+                  end += 1
+              hunk = max(i for i in range(start) if lines[i].startswith("@@ "))
+              m = re.match(r"(@@ -\d+(?:,\d+)? \+\d+,)(\d+)( @@.*)", lines[hunk].rstrip("\n"))
+              if not m:
+                  raise SystemExit(f"unsupported hunk header: {lines[hunk].strip()}")
+              removed += end - start
+              count = int(m.group(2)) - (end - start)
+              lines[hunk] = f"{m.group(1)}{count}{m.group(3)}\n"
+              del lines[start:end]
+          p.write_text("".join(lines))
+          PY
+          python3 build-control/.github/scripts/verify_config.py
+          git diff --check
+          git diff -- target/linux/mediatek/patches-6.12/117-complete-mt7981b-dtsi.patch > logs/metadata/thermal-patch.diff
+
+      - name: Calculate safe parallel build jobs
+        id: jobs
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd openwrt
+          cpu="$(nproc)"
+          mem_mb="$(awk '/MemAvailable/ {print int($2/1024)}' /proc/meminfo)"
+          mem_jobs=$((mem_mb / 1536))
+          (( mem_jobs < 1 )) && mem_jobs=1
+          jobs="$cpu"
+          (( mem_jobs < jobs )) && jobs="$mem_jobs"
+          echo "jobs=$jobs" >> "$GITHUB_OUTPUT"
+          echo "CPU=$cpu memory_mb=$mem_mb jobs=$jobs" | tee logs/metadata/build-resources.txt
+
+      - name: Download sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd openwrt
+          python3 build-control/.github/scripts/log_capture.py \
+            --log logs/06-download.log --max-bytes 10485760 \
+            --budget-file logs/.budget --total-limit "$LOG_TOTAL_LIMIT" \
+            -- make download -j"${{ steps.jobs.outputs.jobs }}"
+
+      - name: Compile firmware
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd openwrt
+          python3 build-control/.github/scripts/log_capture.py \
+            --log logs/07-build.log --max-bytes 52428800 \
+            --budget-file logs/.budget --total-limit "$LOG_TOTAL_LIMIT" \
+            -- make -j"${{ steps.jobs.outputs.jobs }}" V=s
+
+      - name: Verify firmware and ABI
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd openwrt
+          python3 build-control/.github/scripts/verify_firmware.py
+          cp bin/targets/mediatek/filogic/rax3000m-kernel-abi.txt logs/metadata/kernel-abi.txt
+
+      - name: Generate build summary
+        if: always()
+        shell: bash
+        run: |
+          set +e
+          cd openwrt
+          python3 build-control/.github/scripts/summarize_logs.py
+          rc=$?
+          du -ah logs 2>/dev/null | sort -h > logs/metadata/log-sizes.txt || true
+          exit 0
+
+      - name: Upload firmware
+        if: success()
+        uses: actions/upload-artifact@65c4c4a1ddee5b72f698fdd19549f0f0fb45cf08
+        with:
+          name: rax3000m-25.12.7-top-tier-firmware-${{ github.run_number }}
+          path: |
+            openwrt/bin/targets/mediatek/filogic/*cmcc_rax3000m*
+            openwrt/bin/targets/mediatek/filogic/rax3000m-kernel-abi.txt
+            openwrt/bin/targets/mediatek/filogic/rax3000m-sha256sums.txt
+            openwrt/bin/targets/mediatek/filogic/openwrt-25.12.7-mediatek-filogic.manifest
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+
+      - name: Upload diagnostics
+        if: always()
+        uses: actions/upload-artifact@65c4c4a1ddee5b72f698fdd19549f0f0fb45cf08
+        with:
+          name: rax3000m-25.12.7-top-tier-logs-${{ github.run_number }}
+          path: openwrt/logs/
+          if-no-files-found: warn
+          compression-level: 6
+          retention-days: 30
