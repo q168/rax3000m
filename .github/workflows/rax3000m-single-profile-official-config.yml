@@ -204,7 +204,7 @@ jobs:
               if forbidden in s:
                   raise SystemExit(f"Compiled DTB still contains {forbidden}")
           temps = set()
-          for value in re.findall(r"temperature\\s*=\\s*<([^>]+)>", s):
+          for value in re.findall(r"temperature\s*=\s*<([^>]+)>", s):
               for token in value.split():
                   try:
                       temps.add(int(token, 0))
