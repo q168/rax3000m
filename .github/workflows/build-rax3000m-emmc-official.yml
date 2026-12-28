@@ -82,11 +82,30 @@ jobs:
           cp config.buildinfo .config
           make defconfig
 
-          # Preserve the official target configuration; replace only the two requested packages.
-          scripts/config -e CONFIG_PACKAGE_dnsmasq-full \
-            -d CONFIG_PACKAGE_dnsmasq \
-            -e CONFIG_PACKAGE_wpad-mbedtls \
-            -d CONFIG_PACKAGE_wpad-basic-mbedtls
+          # Preserve the official target configuration; edit only the four package symbols.
+          # This OpenWrt source tree has scripts/config as a directory, not the
+          # Linux-kernel scripts/config executable, so update .config directly.
+          python3 - <<'PY'
+          from pathlib import Path
+
+          config = Path(".config")
+          lines = config.read_text().splitlines()
+          replacements = {
+              "CONFIG_PACKAGE_dnsmasq-full": "y",
+              "CONFIG_PACKAGE_dnsmasq": None,
+              "CONFIG_PACKAGE_wpad-mbedtls": "y",
+              "CONFIG_PACKAGE_wpad-basic-mbedtls": None,
+          }
+          prefixes = tuple(f"{symbol}=" for symbol in replacements)
+          unset_prefixes = tuple(f"# {symbol} is not set" for symbol in replacements)
+          lines = [
+              line for line in lines
+              if not line.startswith(prefixes) and not line.startswith(unset_prefixes)
+          ]
+          for symbol, value in replacements.items():
+              lines.append(f"{symbol}={value}" if value else f"# {symbol} is not set")
+          config.write_text("\\n".join(lines) + "\\n")
+          PY
           make defconfig
 
           for option in \
